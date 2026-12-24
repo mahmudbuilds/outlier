@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Outlier — Parser &amp; Filter Engine Tests</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 32px auto; padding: 0 16px; color: #111827; background: #F7F8FA; }
+    h1 { font-size: 20px; margin-bottom: 12px; }
+    .summary { padding: 10px 14px; border-radius: 8px; font-weight: 600; margin-bottom: 16px; }
+    .summary.pass { background: #F0FDFA; color: #0F766E; border: 1px solid #99F6E4; }
+    .summary.fail { background: #FFF1F2; color: #E11D48; border: 1px solid #FECDD3; }
+    ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    li { padding: 8px 12px; border-radius: 6px; background: #FFF; border: 1px solid #E2E6EE; font-size: 13px; }
+    li.fail { border-color: #FECDD3; color: #BE123C; }
+  </style>
+</head>
+<body>
+  <h1>Outlier — Unit Test Suite</h1>
+  <div id="summary" class="summary">Running tests...</div>
+  <ul id="results"></ul>
+
+  <script src="../src/shared/defaults.js"></script>
+  <script src="../src/shared/parser.js"></script>
+  <script>
+    const { Defaults, Parser } = globalThis.Outlier;
+    const resultsEl = document.getElementById('results');
+    const summaryEl = document.getElementById('summary');
+    let passed = 0;
+    let failed = 0;
+
+    function test(name, fn) {
+      const li = document.createElement('li');
+      try {
+        fn();
+        passed++;
+        li.textContent = `PASS — ${name}`;
+      } catch (err) {
+        failed++;
+        li.className = 'fail';
+        li.textContent = `FAIL — ${name}: ${err.message}`;
+      }
+      resultsEl.appendChild(li);
+    }
+
+    function assertEqual(actual, expected, msg) {
+      if (actual !== expected) {
+        throw new Error(`${msg || 'Expected equality'}: got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
+      }
+    }
+
+    // View count parsing
+    test('parseViewCount handles K/M/B abbreviations', () => {
+      assertEqual(Parser.parseViewCount('142K views'), 142000);
+      assertEqual(Parser.parseViewCount('1.4M views'), 1400000);
+      assertEqual(Parser.parseViewCount('2.1B views'), 2100000000);
+      assertEqual(Parser.parseViewCount('50k'), 50000);
+      assertEqual(Parser.parseViewCount('1,4M views'), 1400000);
+    });
+
+    test('parseViewCount handles exact comma counts and zero views', () => {
+      assertEqual(Parser.parseViewCount('8,200 views'), 8200);
+      assertEqual(Parser.parseViewCount('1,234,567 views'), 1234567);
+      assertEqual(Parser.parseViewCount('No views'), 0);
+      assertEqual(Parser.parseViewCount('4.5K watching'), 4500);
+    });
+
+    // Age parsing
+    test('parseAgeHours parses relative upload timestamps', () => {
+      assertEqual(Parser.parseAgeHours('6 hours ago'), 6);
+      assertEqual(Parser.parseAgeHours('2 days ago'), 48);
+      assertEqual(Parser.parseAgeHours('Streamed 1 week ago'), 168);
+      assertEqual(Parser.parseAgeHours('Premiered 3 hours ago'), 3);
+      assertEqual(Parser.parseAgeHours('Just now'), 0.1);
+      assertEqual(Parser.parseAgeHours('Scheduled for tomorrow'), null);
+    });
+
+    // Duration parsing
+    test('parseDurationSeconds parses mm:ss and hh:mm:ss', () => {
+      assertEqual(Parser.parseDurationSeconds('0:45'), 45);
+      assertEqual(Parser.parseDurationSeconds('12:34'), 754);
+      assertEqual(Parser.parseDurationSeconds('1:04:20'), 3860);
+      assertEqual(Parser.parseDurationSeconds('LIVE'), null);
+    });
+
+    // Velocity & tier classification
+    test('computeVelocity applies 0.5h floor and classifies viral tiers', () => {
+      assertEqual(Parser.computeVelocity(60000, 6), 10000);
+      assertEqual(Parser.classifyViralTier(10000), 'exploding');
+      assertEqual(Parser.classifyViralTier(3000), 'hot');
+      assertEqual(Parser.classifyViralTier(600), 'rising');
+      assertEqual(Parser.classifyViralTier(120), 'normal');
+      assertEqual(Parser.computeVelocity(1000, 0.1), 2000); // clamped to 0.5h
+    });
+
+    // Filter evaluation
+    test('evaluateVideo accepts a true viral breakout under Breakout preset', () => {
+      const settings = Defaults.normalizeSettings(Defaults.DEFAULT_SETTINGS);
+      const res = Parser.evaluateVideo(
+        {
+          title: 'How a 2-Person Studio Beat AAA Games',
+          channelName: 'IndieBreakdown',
+          channelHandle: '@indiebreakdown',
+          views: 85000,
+          ageHours: 12,
+          durationSec: 840,
+          isShort: false,
+          isLive: false,
+          isWatched: false,
+          isAd: false,
+          isMix: false,
+          isPlaylist: false,
+        },
+        settings,
+        new Set()
+      );
+      assertEqual(res.matches, true);
+      assertEqual(res.viralTier, 'hot');
+    });
+
+    test('evaluateVideo rejects old videos even with high total views', () => {
+      const settings = Defaults.normalizeSettings(Defaults.DEFAULT_SETTINGS);
+      const res = Parser.evaluateVideo(
+        {
+          title: 'Classic Viral Hit From Last Year',
+          channelName: 'OldChannel',
+          views: 2500000,
+          ageHours: 8760,
+          durationSec: 600,
+          isShort: false,
+        },
+        settings,
+        new Set()
+      );
+      assertEqual(res.matches, false);
+      assertEqual(res.reason, 'max-age');
+    });
+
+    test('evaluateVideo respects muted channels and keyword filters', () => {
+      const settings = Defaults.normalizeSettings({
+        ...Defaults.DEFAULT_SETTINGS,
+        minViews: null,
+        maxAgeHours: null,
+        minVelocityPerHour: null,
+        includeKeywords: ['documentary'],
+        excludeKeywords: ['reaction'],
+      });
+      const muted = new Set(['megachannel']);
+
+      const mutedRes = Parser.evaluateVideo(
+        { title: 'A Documentary', channelName: 'MegaChannel', views: 50000, ageHours: 5 },
+        settings,
+        muted
+      );
+      assertEqual(mutedRes.matches, false);
+      assertEqual(mutedRes.reason, 'muted-channel');
+
+      const excludedRes = Parser.evaluateVideo(
+        { title: 'Documentary Reaction', channelName: 'SmallCreator', views: 50000, ageHours: 5 },
+        settings,
+        muted
+      );
+      assertEqual(excludedRes.matches, false);
+      assertEqual(excludedRes.reason, 'exclude-keyword');
+
+      const okRes = Parser.evaluateVideo(
+        { title: 'Deep Sea Documentary', channelName: 'SmallCreator', views: 50000, ageHours: 5 },
+        settings,
+        muted
+      );
+      assertEqual(okRes.matches, true);
+    });
+
+    summaryEl.textContent = `${passed} passed, ${failed} failed`;
+    summaryEl.className = `summary ${failed === 0 ? 'pass' : 'fail'}`;
+    document.title = `${failed === 0 ? 'PASS' : 'FAIL'} (${passed}/${passed + failed}) — Outlier Tests`;
+  </script>
+</body>
+</html>
