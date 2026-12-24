@@ -81,6 +81,21 @@
       assertEqual(Parser.parseDurationSeconds('LIVE'), null);
     });
 
+    test('extractMetricsFromText parses merged views and upload age strings', () => {
+      const m1 = Parser.extractMetricsFromText('142K views 3 hours ago');
+      assertEqual(m1.views, 142000);
+      assertEqual(m1.ageHours, 3);
+      assertEqual(m1.isLive, false);
+
+      const m2 = Parser.extractMetricsFromText('1.4M views • Streamed 2 days ago');
+      assertEqual(m2.views, 1400000);
+      assertEqual(m2.ageHours, 48);
+
+      const m3 = Parser.extractMetricsFromText('4.5K watching');
+      assertEqual(m3.views, 4500);
+      assertEqual(m3.isLive, true);
+    });
+
     test('computeVelocity applies 0.5h floor and classifies viral tiers', () => {
       assertEqual(Parser.computeVelocity(60000, 6), 10000);
       assertEqual(Parser.classifyViralTier(10000), 'exploding');
