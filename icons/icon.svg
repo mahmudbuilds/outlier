@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="#111827"/>
+  <!-- Baseline cluster dots representing ordinary feed videos -->
+  <circle cx="34" cy="88" r="7.5" fill="#475569"/>
+  <circle cx="56" cy="82" r="7.5" fill="#475569"/>
+  <circle cx="76" cy="91" r="7.5" fill="#475569"/>
+  <circle cx="44" cy="66" r="6.5" fill="#334155"/>
+  <!-- Trajectory line connecting baseline to the breakout outlier -->
+  <path d="M56 82 L88 40" stroke="#E11D48" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="2 0" opacity="0.45"/>
+  <!-- Breakout Outlier signal ring & core -->
+  <circle cx="88" cy="40" r="22" fill="#E11D48" opacity="0.22"/>
+  <circle cx="88" cy="40" r="13.5" fill="#E11D48"/>
+  <circle cx="88" cy="40" r="5" fill="#FFF1F2"/>
+</svg>
