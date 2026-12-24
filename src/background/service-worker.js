@@ -15,14 +15,14 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 function updateBadge(tabId, stats) {
   if (!tabId) return;
-  if (!stats) {
+  if (!stats || !stats.hasScanned) {
     chrome.action.setBadgeText({ tabId, text: '' });
     return;
   }
 
   if (!stats.enabled) {
     chrome.action.setBadgeText({ tabId, text: 'OFF' });
-    chrome.action.setBadgeBackgroundColor({ tabId, color: '#64748B' });
+    chrome.action.setBadgeBackgroundColor({ tabId, color: '#475569' });
     chrome.action.setBadgeTextColor({ tabId, color: '#FFFFFF' });
     return;
   }
@@ -60,7 +60,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url && !/^https:\/\/(www|m)\.youtube\.com\//.test(changeInfo.url)) {
     chrome.action.setBadgeText({ tabId, text: '' });
-  } else if (changeInfo.status === 'loading' && tab && !/^https:\/\/(www|m)\.youtube\.com\//.test(tab.url || '')) {
+  } else if (
+    changeInfo.status === 'loading' &&
+    tab &&
+    !/^https:\/\/(www|m)\.youtube\.com\//.test(tab.url || '')
+  ) {
     chrome.action.setBadgeText({ tabId, text: '' });
   }
 });
