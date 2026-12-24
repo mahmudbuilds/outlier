@@ -41,6 +41,25 @@
     yrs: 24 * 365.25,
   };
 
+  const REASON_LABELS = {
+    ad: 'ads/promos',
+    mix: 'mixes/playlists',
+    'muted-channel': 'muted channels',
+    short: 'Shorts',
+    'not-short': 'non-Shorts',
+    live: 'livestreams',
+    watched: 'watched videos',
+    'min-views': 'min views',
+    'max-views': 'max views',
+    'max-age': 'upload age',
+    'min-velocity': 'min velocity',
+    duration: 'video length',
+    'min-duration': 'min length',
+    'max-duration': 'max length',
+    'include-keyword': 'include keywords',
+    'exclude-keyword': 'exclude keywords',
+  };
+
   /**
    * Parse YouTube view strings like "142K views", "1.4M views", "8,200 views", "No views".
    * Also parses user input like "50k", "1.2m", "25000".
@@ -50,29 +69,23 @@
       return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : null;
     }
     if (!raw || typeof raw !== 'string') return null;
-    const text = raw.trim().toLowerCase();
+    const text = raw.replace(/\u00A0/g, ' ').trim().toLowerCase();
     if (!text) return null;
     if (/\bno\s+views?\b/.test(text)) return 0;
 
-    // Match abbreviated or comma-separated numbers (e.g. "1.4m", "142k", "12,345")
-    const match = text.match(/(\d+(?:[.,]\d+)?)\s*([kmb])?\b(?:\s*(?:views?|watching))?/i);
-    if (!match) return null;
-
-    let numStr = match[1];
-    const suffix = match[2] ? match[2].toLowerCase() : '';
-
-    if (suffix) {
-      // Abbreviated: comma may be decimal separator in some locales (e.g. "1,4M")
-      numStr = numStr.replace(',', '.');
-      const val = parseFloat(numStr);
+    // Abbreviated format first (e.g. "142K", "1.4M views", "1,4M")
+    const abbrMatch = text.match(/(\d+(?:[.,]\d+)?)\s*([kmb])\b(?:\s*(?:views?|watching))?/i);
+    if (abbrMatch) {
+      const val = parseFloat(abbrMatch[1].replace(',', '.'));
+      const suffix = abbrMatch[2].toLowerCase();
       if (!Number.isFinite(val)) return null;
       return Math.round(val * VIEW_MULTIPLIERS[suffix]);
     }
 
-    // No suffix: remove thousands commas like "12,345,678"
-    const fullMatch = text.match(/(\d{1,3}(?:,\d{3})+|\d+)/);
+    // Full integer format (e.g. "8,200 views", "1 234 views", "920")
+    const fullMatch = text.match(/(\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\s*(?:views?|watching))?/i);
     if (!fullMatch) return null;
-    const cleaned = fullMatch[1].replace(/,/g, '');
+    const cleaned = fullMatch[1].replace(/[,\s]/g, '');
     const parsed = parseInt(cleaned, 10);
     return Number.isFinite(parsed) ? parsed : null;
   }
@@ -86,7 +99,7 @@
       return Number.isFinite(raw) && raw >= 0 ? raw : null;
     }
     if (!raw || typeof raw !== 'string') return null;
-    const text = raw.trim().toLowerCase();
+    const text = raw.replace(/\u00A0/g, ' ').trim().toLowerCase();
     if (!text) return null;
     if (text.includes('just now') || text.includes('moments ago')) return 0.1;
     if (text.includes('scheduled') || text.includes('upcoming')) return null;
@@ -104,26 +117,42 @@
   }
 
   /**
-   * Parse YouTube timestamp strings like "12:34", "1:04:20", "0:45" into seconds.
+   * Parse YouTube timestamp strings ("12:34", "1:04:20") OR spoken aria-label durations
+   * ("12 minutes, 34 seconds", "1 hour, 5 minutes") into seconds.
    */
   function parseDurationSeconds(raw) {
     if (typeof raw === 'number') {
       return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : null;
     }
     if (!raw || typeof raw !== 'string') return null;
-    const text = raw.trim();
-    const match = text.match(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/);
-    if (!match) return null;
+    const text = raw.replace(/\u00A0/g, ' ').trim();
+    if (!text) return null;
 
-    if (match[3] !== undefined) {
-      const h = parseInt(match[1], 10);
-      const m = parseInt(match[2], 10);
-      const s = parseInt(match[3], 10);
+    const colonMatch = text.match(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/);
+    if (colonMatch) {
+      if (colonMatch[3] !== undefined) {
+        return (
+          parseInt(colonMatch[1], 10) * 3600 +
+          parseInt(colonMatch[2], 10) * 60 +
+          parseInt(colonMatch[3], 10)
+        );
+      }
+      return parseInt(colonMatch[1], 10) * 60 + parseInt(colonMatch[2], 10);
+    }
+
+    // Spoken duration from aria-label (e.g. "1 hour, 12 minutes, 30 seconds")
+    const lower = text.toLowerCase();
+    const hMatch = lower.match(/(\d+)\s*hours?/);
+    const mMatch = lower.match(/(\d+)\s*minutes?/);
+    const sMatch = lower.match(/(\d+)\s*seconds?/);
+    if (hMatch || mMatch || sMatch) {
+      const h = hMatch ? parseInt(hMatch[1], 10) : 0;
+      const m = mMatch ? parseInt(mMatch[1], 10) : 0;
+      const s = sMatch ? parseInt(sMatch[1], 10) : 0;
       return h * 3600 + m * 60 + s;
     }
-    const m = parseInt(match[1], 10);
-    const s = parseInt(match[2], 10);
-    return m * 60 + s;
+
+    return null;
   }
 
   /**
@@ -175,6 +204,10 @@
     return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
   }
 
+  function formatReasonLabel(reason) {
+    return REASON_LABELS[reason] || reason || 'filters';
+  }
+
   function normalizeChannelKey(nameOrHandle) {
     if (!nameOrHandle) return '';
     return String(nameOrHandle).trim().toLowerCase().replace(/^@/, '');
@@ -182,14 +215,14 @@
 
   /**
    * Evaluate a parsed video metadata object against active filter settings and muted channels.
-   * @param {Object} meta
-   * @param {Object} settings
-   * @param {Set<string>} mutedChannelKeys
-   * @returns {{ matches: boolean, reason: string|null, velocity: number|null, viralTier: string }}
+   * When a card has not hydrated views/age metadata yet (both null on a standard video),
+   * numeric thresholds are skipped rather than falsely wiping the feed blank.
    */
   function evaluateVideo(meta, settings, mutedChannelKeys) {
     const velocity = computeVelocity(meta.views, meta.ageHours);
     const viralTier = classifyViralTier(velocity);
+    const hasNumericMeta = meta.views !== null && meta.views !== undefined;
+    const hasAgeMeta = meta.ageHours !== null && meta.ageHours !== undefined;
 
     if (!settings || !settings.enabled) {
       return { matches: true, reason: null, velocity, viralTier };
@@ -222,38 +255,39 @@
       return { matches: false, reason: 'watched', velocity, viralTier };
     }
 
-    // View count range
-    if (settings.minViews !== null && settings.minViews !== undefined) {
-      if (meta.views === null || meta.views < settings.minViews) {
+    // View count range (only reject when view count was actually parsed)
+    if (hasNumericMeta) {
+      if (settings.minViews !== null && settings.minViews !== undefined && meta.views < settings.minViews) {
         return { matches: false, reason: 'min-views', velocity, viralTier };
       }
-    }
-    if (settings.maxViews !== null && settings.maxViews !== undefined) {
-      if (meta.views === null || meta.views > settings.maxViews) {
+      if (settings.maxViews !== null && settings.maxViews !== undefined && meta.views > settings.maxViews) {
         return { matches: false, reason: 'max-views', velocity, viralTier };
       }
     }
 
-    // Upload recency
-    if (settings.maxAgeHours !== null && settings.maxAgeHours !== undefined) {
-      if (meta.ageHours === null || meta.ageHours > settings.maxAgeHours) {
+    // Upload recency (only reject when age was parsed; Shorts lockups often omit age)
+    if (hasAgeMeta && settings.maxAgeHours !== null && settings.maxAgeHours !== undefined) {
+      if (meta.ageHours > settings.maxAgeHours) {
         return { matches: false, reason: 'max-age', velocity, viralTier };
       }
     }
 
-    // Viral velocity
-    if (settings.minVelocityPerHour !== null && settings.minVelocityPerHour !== undefined) {
-      if (velocity === null || velocity < settings.minVelocityPerHour) {
+    // Viral velocity (only reject when velocity could be computed)
+    if (velocity !== null && settings.minVelocityPerHour !== null && settings.minVelocityPerHour !== undefined) {
+      if (velocity < settings.minVelocityPerHour) {
         return { matches: false, reason: 'min-velocity', velocity, viralTier };
       }
     }
 
-    // Duration filtering (skip for Shorts when onlyShorts is active)
-    if (!meta.isShort && settings.durationBucket && settings.durationBucket !== 'any') {
+    // Duration filtering (skip for Shorts, and skip if duration badge hasn't hydrated yet)
+    if (
+      !meta.isShort &&
+      settings.durationBucket &&
+      settings.durationBucket !== 'any' &&
+      meta.durationSec !== null &&
+      meta.durationSec !== undefined
+    ) {
       const dur = meta.durationSec;
-      if (dur === null || dur === undefined) {
-        return { matches: false, reason: 'duration-unknown', velocity, viralTier };
-      }
       if (settings.durationBucket === 'short' && dur >= 240) {
         return { matches: false, reason: 'duration', velocity, viralTier };
       }
@@ -302,6 +336,7 @@
     formatCompactNumber,
     formatVelocity,
     formatDuration,
+    formatReasonLabel,
     normalizeChannelKey,
     evaluateVideo,
   };
