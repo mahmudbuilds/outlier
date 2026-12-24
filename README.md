@@ -45,8 +45,10 @@ Switch presets from the popup or directly from the floating YouTube HUD, or clic
 
 ### Manual, On-Demand Scanning
 - **No automatic scanning or scrolling** — Your YouTube feed stays untouched until you click **Scan feed** in the floating HUD or popup.
-- **Controlled batch loading** — Click **Scan more** whenever you want to pull one more batch of YouTube cards and score them.
-- **Instant Clear View** — Restore your full native YouTube feed in one click.
+- **Controlled batch loading** — Click **+ Load more** whenever you want to pull one more batch of YouTube cards, wait dynamically for YouTube to render them, and score them.
+- **Instant Rescan & Clear** — Re-evaluate newly scrolled cards with **Rescan**, or restore your full native YouTube feed in one click with **Clear**.
+- **Ranked Matches leaderboard** — Browse every viral match from your current scan inside the popup's **Matches** tab, sorted by highest viral velocity (`views/hr`) with 1-click Save and Mute.
+- **Velocity feed sorting** — Optionally float the highest-velocity breakout matches straight to the top of your YouTube grid.
 - **Empty-state diagnostics** — If 0 videos match strict filters, Outlier shows a helpful in-feed card explaining which rule filtered out the most videos with one-click shortcuts to load more, switch to Dim mode, or relax filters.
 
 ### Granular Feed Filtering
@@ -84,6 +86,7 @@ Outlier runs **100% locally** inside your browser—no backend, no API keys, and
 | :--- | :--- |
 | `storage` | Persist filter settings, custom presets, muted channels, and Inspo Vault entries in `chrome.storage.local`. |
 | `tabs` | Update the toolbar badge after a scan and communicate with the active YouTube tab when the popup opens. |
+| `scripting` | Automatically re-attach Outlier's content script if a YouTube tab was open before installing or reloading the extension. |
 | `https://www.youtube.com/*`, `https://m.youtube.com/*` | Read card metadata on YouTube when you click Scan, apply visibility rules, and render velocity badges and the HUD. |
 
 ## Project Structure
@@ -130,4 +133,4 @@ Regenerate crisp anti-aliased PNG icons (`16px`–`128px`) from pure Python:
 python scripts/generate_icons.py
 ```
 
-Open `tests/parser.test.html` directly in Chrome to run the 10-case unit test suite covering view/age/duration parsing, velocity clamping, unparsed-metadata guards, Shorts handling, muted channels, and keyword filters.
+Open `tests/parser.test.html` directly in Chrome to run the 11-case unit test suite covering view/age/duration parsing, combined metadata strings, velocity clamping, unparsed-metadata guards, Shorts handling, muted channels, and keyword filters.
