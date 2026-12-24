@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Outlier — YouTube Viral Discovery</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- Top Header -->
+    <header class="header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <rect width="32" height="32" rx="8" fill="#111827" />
+            <circle cx="9" cy="22" r="2.1" fill="#475569" />
+            <circle cx="14.5" cy="20.5" r="2.1" fill="#475569" />
+            <circle cx="19.5" cy="22.8" r="2.1" fill="#475569" />
+            <path d="M14.5 20.5L22.2 10.2" stroke="#E11D48" stroke-width="1.4" stroke-linecap="round" opacity="0.55" />
+            <circle cx="22.2" cy="10.2" r="5.6" fill="#E11D48" opacity="0.22" />
+            <circle cx="22.2" cy="10.2" r="3.4" fill="#E11D48" />
+            <circle cx="22.2" cy="10.2" r="1.2" fill="#FFF1F2" />
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <h1>Outlier</h1>
+            <span class="status-pill" id="live-status">Ready</span>
+          </div>
+          <p class="brand-sub" id="live-subtext">Discover viral channels on your feed</p>
+        </div>
+      </div>
+
+      <label class="master-switch" title="Enable or pause Outlier filtering">
+        <input type="checkbox" id="master-toggle" />
+        <span class="master-switch-track">
+          <span class="master-switch-thumb"></span>
+        </span>
+      </label>
+    </header>
+
+    <!-- Primary Tab Bar -->
+    <nav class="tabs" role="tablist" aria-label="Outlier sections">
+      <button type="button" class="tab is-active" role="tab" aria-selected="true" data-tab="filters">
+        Filters
+      </button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="vault">
+        Vault <span class="tab-count" id="vault-count">0</span>
+      </button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="channels">
+        Channels <span class="tab-count" id="muted-count">0</span>
+      </button>
+    </nav>
+
+    <!-- Main Scrollable Panels -->
+    <main class="panels">
+      <!-- PANEL 1: FILTERS -->
+      <section class="panel is-active" id="panel-filters" role="tabpanel">
+        <!-- Presets -->
+        <div class="section">
+          <div class="section-head">
+            <h2>Discovery preset</h2>
+            <button type="button" class="text-btn" id="open-save-preset-btn">+ Save current</button>
+          </div>
+          <div class="preset-list" id="preset-list"></div>
+          <p class="section-hint" id="preset-description"></p>
+
+          <!-- Inline Custom Preset Creator -->
+          <div class="inline-creator" id="preset-creator" hidden>
+            <input
+              type="text"
+              id="preset-name-input"
+              placeholder="Preset name (e.g. Faceless Essays)"
+              maxlength="28"
+            />
+            <button type="button" class="btn btn--primary btn--sm" id="confirm-save-preset-btn">Save</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="cancel-save-preset-btn">Cancel</button>
+          </div>
+        </div>
+
+        <!-- Viral Velocity -->
+        <div class="section">
+          <div class="section-head">
+            <div>
+              <h2>Minimum viral velocity</h2>
+              <p class="section-hint">Views gained per hour since upload</p>
+            </div>
+            <div class="velocity-readout">
+              <span class="velocity-value" id="velocity-display">1K/hr</span>
+              <span class="velocity-daily" id="velocity-daily">24K/day</span>
+            </div>
+          </div>
+          <div class="slider-wrap">
+            <input type="range" id="velocity-slider" min="0" max="8" step="1" value="3" />
+            <div class="slider-ticks">
+              <span>Off</span>
+              <span>500</span>
+              <span>1K</span>
+              <span>5K</span>
+              <span>50K</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- View Count Range -->
+        <div class="section">
+          <div class="section-head">
+            <h2>View count range</h2>
+            <div class="quick-chips" id="min-views-chips">
+              <button type="button" class="chip" data-views="10000">10K+</button>
+              <button type="button" class="chip" data-views="50000">50K+</button>
+              <button type="button" class="chip" data-views="100000">100K+</button>
+              <button type="button" class="chip" data-views="">Any</button>
+            </div>
+          </div>
+          <div class="input-pair">
+            <label class="field">
+              <span class="field-label">Min views</span>
+              <input type="text" id="min-views-input" placeholder="e.g. 25K" inputmode="text" />
+            </label>
+            <label class="field">
+              <span class="field-label">Max views (optional)</span>
+              <input type="text" id="max-views-input" placeholder="No limit (e.g. 1M)" inputmode="text" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Upload Recency -->
+        <div class="section">
+          <div class="section-head">
+            <h2>Uploaded within</h2>
+          </div>
+          <div class="segmented" id="age-segmented">
+            <button type="button" data-age="24">24h</button>
+            <button type="button" data-age="72">3d</button>
+            <button type="button" data-age="168">7d</button>
+            <button type="button" data-age="336">14d</button>
+            <button type="button" data-age="720">30d</button>
+            <button type="button" data-age="">Any</button>
+          </div>
+        </div>
+
+        <!-- Duration -->
+        <div class="section">
+          <div class="section-head">
+            <h2>Video length</h2>
+          </div>
+          <div class="segmented" id="duration-segmented">
+            <button type="button" data-duration="any">Any</button>
+            <button type="button" data-duration="short">&lt; 4m</button>
+            <button type="button" data-duration="medium">4–20m</button>
+            <button type="button" data-duration="long">20m+</button>
+            <button type="button" data-duration="custom">Custom</button>
+          </div>
+          <div class="input-pair custom-duration-row" id="custom-duration-row" hidden>
+            <label class="field">
+              <span class="field-label">Min minutes</span>
+              <input type="number" id="min-duration-input" min="0" max="600" placeholder="e.g. 8" />
+            </label>
+            <label class="field">
+              <span class="field-label">Max minutes</span>
+              <input type="number" id="max-duration-input" min="0" max="600" placeholder="No limit" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Content Filters -->
+        <div class="section">
+          <div class="section-head">
+            <h2>Feed hygiene</h2>
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-row">
+              <span>Hide Shorts</span>
+              <input type="checkbox" id="toggle-hide-shorts" />
+            </label>
+            <label class="toggle-row">
+              <span>Shorts only</span>
+              <input type="checkbox" id="toggle-only-shorts" />
+            </label>
+            <label class="toggle-row">
+              <span>Hide livestreams</span>
+              <input type="checkbox" id="toggle-hide-live" />
+            </label>
+            <label class="toggle-row">
+              <span>Hide watched</span>
+              <input type="checkbox" id="toggle-hide-watched" />
+            </label>
+            <label class="toggle-row toggle-row--wide">
+              <span>Hide ads, promos &amp; mixes</span>
+              <input type="checkbox" id="toggle-hide-ads" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Keyword Filters -->
+        <div class="section">
+          <div class="section-head">
+            <h2>Keywords</h2>
+            <span class="section-hint">Press Enter to add</span>
+          </div>
+          <div class="keyword-group">
+            <label class="field-label" for="include-keyword-input">Must match one of</label>
+            <div class="tag-input-box" id="include-tags-box">
+              <div class="tag-list" id="include-tag-list"></div>
+              <input
+                type="text"
+                id="include-keyword-input"
+                placeholder="e.g. documentary, explained, story"
+              />
+            </div>
+          </div>
+          <div class="keyword-group">
+            <label class="field-label" for="exclude-keyword-input">Exclude if title/channel has</label>
+            <div class="tag-input-box" id="exclude-tags-box">
+              <div class="tag-list" id="exclude-tag-list"></div>
+              <input
+                type="text"
+                id="exclude-keyword-input"
+                placeholder="e.g. reaction, trailer, podcast"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- Display & Automation -->
+        <div class="section">
+          <div class="section-head">
+            <h2>Display &amp; YouTube overlays</h2>
+          </div>
+          <div class="segmented" id="display-mode-segmented">
+            <button type="button" data-mode="hide">Hide non-matching</button>
+            <button type="button" data-mode="dim">Dim non-matching</button>
+          </div>
+          <div class="stack-toggles">
+            <label class="toggle-row toggle-row--plain">
+              <span>Show viral velocity badge on thumbnails</span>
+              <input type="checkbox" id="toggle-velocity-badge" />
+            </label>
+            <label class="toggle-row toggle-row--plain">
+              <span>Show floating status bar on YouTube</span>
+              <input type="checkbox" id="toggle-floating-hud" />
+            </label>
+            <label class="toggle-row toggle-row--plain">
+              <span>Auto-scan more videos when matches are scarce</span>
+              <input type="checkbox" id="toggle-auto-scan" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 2: VAULT (SAVED VIRAL CHANNELS) -->
+      <section class="panel" id="panel-vault" role="tabpanel" hidden>
+        <div class="panel-toolbar">
+          <div>
+            <h2>Inspo Vault</h2>
+            <p class="section-hint">Breakout channels &amp; videos saved to study or replicate</p>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn--ghost btn--sm" id="export-vault-csv-btn" title="Download Vault as CSV">
+              Export CSV
+            </button>
+          </div>
+        </div>
+        <div class="vault-search-wrap">
+          <input type="search" id="vault-search-input" placeholder="Search saved channels, titles, or notes..." />
+        </div>
+        <div class="vault-list" id="vault-list"></div>
+      </section>
+
+      <!-- PANEL 3: MUTED CHANNELS & CUSTOM PRESETS -->
+      <section class="panel" id="panel-channels" role="tabpanel" hidden>
+        <div class="section">
+          <div class="section-head">
+            <div>
+              <h2>Muted channels</h2>
+              <p class="section-hint">Hidden from your discovery feed so big legacy channels stay out of the way</p>
+            </div>
+          </div>
+          <div class="inline-creator inline-creator--always">
+            <input
+              type="text"
+              id="manual-mute-input"
+              placeholder="Channel name or @handle to mute"
+            />
+            <button type="button" class="btn btn--secondary btn--sm" id="manual-mute-btn">Mute</button>
+          </div>
+          <div class="muted-list" id="muted-list"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <div>
+              <h2>Saved custom presets</h2>
+              <p class="section-hint">Manage your custom viral discovery profiles</p>
+            </div>
+          </div>
+          <div class="custom-preset-manage-list" id="custom-preset-manage-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sticky Footer -->
+    <footer class="footer">
+      <button type="button" class="btn btn--ghost" id="reset-filters-btn">Reset</button>
+      <button type="button" class="btn btn--primary" id="primary-action-btn">Open YouTube</button>
+    </footer>
+  </div>
+
+  <script src="../shared/defaults.js"></script>
+  <script src="../shared/parser.js"></script>
+  <script src="../shared/storage.js"></script>
+  <script src="vault-panel.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
