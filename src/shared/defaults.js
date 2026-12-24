@@ -133,6 +133,7 @@
     displayMode: 'hide', // 'hide' | 'dim'
     showVelocityBadge: true,
     showFloatingHud: true,
+    sortByVelocity: true,
   };
 
   const STORAGE_KEYS = {

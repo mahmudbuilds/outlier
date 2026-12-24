@@ -208,6 +208,40 @@
     return REASON_LABELS[reason] || reason || 'filters';
   }
 
+  /**
+   * Extract views, upload age, and live status from a combined or single YouTube metadata string
+   * (e.g., "142K views 3 hours ago", "1.4M views • 2 days ago", "4.5K watching").
+   */
+  function extractMetricsFromText(raw) {
+    if (!raw || typeof raw !== 'string') {
+      return { views: null, ageHours: null, ageText: '', isLive: false, isUpcoming: false };
+    }
+    const text = raw.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+    const lower = text.toLowerCase();
+
+    let views = null;
+    let ageHours = null;
+    let ageText = '';
+    let isLive = lower.includes('watching');
+    let isUpcoming =
+      lower.includes('scheduled') || lower.includes('upcoming') || lower.includes('premieres');
+
+    const viewMatch = text.match(/(\bno\s+views?\b|\b\d+(?:[.,]\d+)?\s*[kmb]\b\s*(?:views?|watching)|\b\d{1,3}(?:[,\s]\d{3})+\s*(?:views?|watching)|\b\d+\s+(?:views?|watching))/i);
+    if (viewMatch) {
+      views = parseViewCount(viewMatch[1]);
+    }
+
+    const ageMatch = text.match(
+      /((?:streamed\s+|premiered\s+)?\d+(?:\.\d+)?\s+(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mo|years?|yrs?)\s+ago|\bjust\s+now\b|\bmoments\s+ago\b)/i
+    );
+    if (ageMatch) {
+      ageHours = parseAgeHours(ageMatch[1]);
+      ageText = ageMatch[1];
+    }
+
+    return { views, ageHours, ageText, isLive, isUpcoming };
+  }
+
   function normalizeChannelKey(nameOrHandle) {
     if (!nameOrHandle) return '';
     return String(nameOrHandle).trim().toLowerCase().replace(/^@/, '');
@@ -337,6 +371,7 @@
     formatVelocity,
     formatDuration,
     formatReasonLabel,
+    extractMetricsFromText,
     normalizeChannelKey,
     evaluateVideo,
   };

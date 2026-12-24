@@ -5,7 +5,8 @@
   "description": "Filter your YouTube feed by views, recency, duration, keywords, and viral velocity to spot breakout channels worth replicating.",
   "permissions": [
     "storage",
-    "tabs"
+    "tabs",
+    "scripting"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
