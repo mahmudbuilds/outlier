@@ -11,12 +11,12 @@
 </div>
 
 <p align="center">
-  <img src="docs/popup-preview.png" alt="Outlier extension popup showing discovery presets, viral velocity slider, view count range, and recency filters" width="380" />
+  <img src="docs/popup-preview.png" alt="Outlier extension dark studio popup showing telemetry strip, discovery presets, viral velocity slider, view count range, and recency filters" width="380" />
 </p>
 
 ## Why Outlier?
 
-Standard YouTube browsing surfaces videos from already-massive channels and years-old evergreen hits. **Outlier** flips the feed into a creator research tool by scoring every video card by **viral velocity**:
+Standard YouTube browsing mixes old evergreen uploads with videos from already-massive channels. **Outlier** turns your feed into an on-demand creator research tool by scoring video cards by **viral velocity**:
 
 ```text
 velocity = views / max(age_in_hours, 0.5)
@@ -30,35 +30,38 @@ A `0.5h` floor keeps brand-new uploads from spiking artificially, while color-co
 
 ## Built-in Discovery Presets
 
-Switch between curated profiles in one click, or dial in your own thresholds and click **+ Save current** to create custom presets.
+Switch presets from the popup or directly from the floating YouTube HUD, or click **+ Save current** to save custom profiles.
 
 | Preset | Min Views | Max Views | Max Age | Min Velocity | Length | Shorts |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Breakout** *(default)* | 25K | — | 48h | 1K/hr | Any | Hidden |
+| **Discovery** *(default)* | 10K | — | 14d | 100/hr | Any | Hidden |
+| **Breakout 48h** | 25K | — | 48h | 1K/hr | Any | Hidden |
 | **Viral Week** | 100K | — | 7d | 600/hr | Any | Hidden |
-| **Rising Gems** | 20K | 1M | 14d | 200/hr | 8m+ | Hidden |
-| **Viral Shorts** | 200K | — | 7d | 1.5K/hr | Any | Only Shorts |
+| **Rising Gems** | 15K | 1M | 30d | 100/hr | 8m+ | Hidden |
+| **Viral Shorts** | 100K | — | — | — | Any | Only Shorts |
 | **Observe** | — | — | — | — | Any | Shown |
 
 ## Features
 
+### Manual, On-Demand Scanning
+- **No automatic scanning or scrolling** — Your YouTube feed stays untouched until you click **Scan feed** in the floating HUD or popup.
+- **Controlled batch loading** — Click **Scan more** whenever you want to pull one more batch of YouTube cards and score them.
+- **Instant Clear View** — Restore your full native YouTube feed in one click.
+- **Empty-state diagnostics** — If 0 videos match strict filters, Outlier shows a helpful in-feed card explaining which rule filtered out the most videos with one-click shortcuts to load more, switch to Dim mode, or relax filters.
+
 ### Granular Feed Filtering
-- **View count bounds** — Filter by min and max views using shorthand like `25K` or `1.5M`, plus quick `10K+` / `50K+` / `100K+` chips.
+- **View count bounds** — Filter by min and max views using shorthand like `10K` or `1.5M`, plus quick `10K+` / `50K+` / `100K+` chips.
 - **Upload recency & length** — Narrow results to `24h`–`30d` and `<4m`, `4–20m`, `20m+`, or custom minute bounds.
 - **Feed hygiene** — Toggle Shorts on/off, Shorts-only mode, livestreams, watched videos, and ads/promos/mixes.
 - **Include & exclude keywords** — Tag-style keyword chips matched against video titles and channel names.
-- **Hide or Dim mode** — Completely hide non-matching cards (with automatic grid reflow so empty rows collapse) or dim them to compare outliers against the baseline feed.
+- **Hide or Dim mode** — Completely hide non-matching cards (with automatic grid reflow so empty rows collapse) or dim them to compare outliers against the rest of the feed.
 
-### On-YouTube Experience
-- **Velocity badges** — Clean, tabular-number velocity pills anchored on video thumbnails.
-- **Smart channel mode** — Opening a channel page (`/@handle`, `/channel/`, `/c/`, `/user/`) automatically leaves that creator's full catalog visible while keeping velocity badges active so you can study what worked for them.
-- **Adaptive floating HUD** — Minimal status bar matching YouTube's Light and Dark themes with live match counts, quick Pause/Resume, Minimize, and **Scan more** controls.
-- **Auto-scan** — When strict filters leave fewer than 6 matches, Outlier gently prompts YouTube's infinite scroll (up to 4 bounded batches per navigation) to surface more candidates.
-- **Live toolbar badge** — Shows the number of viral matches on the active YouTube tab, or `OFF` when paused.
-
-### Research Workflow: Vault & Channel Muting
-- **Inspo Vault** — Hover over any YouTube card and click **Save** to bookmark the channel and breakout video. Add inline replication notes (hooks, pacing, editing style), search saved entries, and export everything with **Export CSV**.
-- **Mute mainstream channels** — Click the mute icon on any card (with instant Undo) or add a channel name/`@handle` in the **Channels** tab so established legacy creators stop crowding out emerging ones.
+### On-YouTube Experience & Inspo Vault
+- **4-layer YouTube DOM extractor** — Resilient parsing across both classic Polymer cards (`ytd-*`) and modern `yt-lockup-view-model` cards with class-agnostic leaf scanning and `aria-label` fallbacks.
+- **Smart channel mode** — Opening a creator's channel page (`/@handle`, `/channel/`, `/c/`, `/user/`) leaves their full video catalog visible while showing velocity badges so you can study what worked for them.
+- **Adaptive floating HUD** — Frosted glass dock matching YouTube Light and Dark themes with an inline preset selector, live match count, **Scan / Scan more**, **Hide / Dim**, and **Reset** controls.
+- **Inspo Vault** — Hover over any video card and click **Save** to bookmark the channel and breakout video. Add inline replication notes, search saved entries, and export everything with **Export CSV**.
+- **Mute mainstream channels** — Click the mute icon on any card (with instant Undo) or add a channel name/`@handle` in the **Channels** tab.
 
 ## Installation
 
@@ -71,7 +74,7 @@ Outlier is a dependency-free Manifest V3 extension and loads directly in Chrome,
 2. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
 3. Enable **Developer mode** in the top-right corner.
 4. Click **Load unpacked** and select the cloned `outlier` folder.
-5. Pin **Outlier** to your toolbar and open [YouTube](https://www.youtube.com/).
+5. Pin **Outlier** to your toolbar, open [YouTube](https://www.youtube.com/), and click **Scan feed**.
 
 ## Privacy & Permissions
 
@@ -80,8 +83,8 @@ Outlier runs **100% locally** inside your browser—no backend, no API keys, and
 | Permission | Why it's needed |
 | :--- | :--- |
 | `storage` | Persist filter settings, custom presets, muted channels, and Inspo Vault entries in `chrome.storage.local`. |
-| `tabs` | Clear/update the toolbar badge and check whether the active tab is YouTube when the popup opens. |
-| `https://www.youtube.com/*`, `https://m.youtube.com/*` | Read card metadata on the YouTube page DOM, apply visibility rules, and render velocity badges and the HUD. |
+| `tabs` | Update the toolbar badge after a scan and communicate with the active YouTube tab when the popup opens. |
+| `https://www.youtube.com/*`, `https://m.youtube.com/*` | Read card metadata on YouTube when you click Scan, apply visibility rules, and render velocity badges and the HUD. |
 
 ## Project Structure
 
@@ -98,12 +101,12 @@ outlier/
 │   ├── background/
 │   │   └── service-worker.js     # Default config seeding & live tab badge counts
 │   ├── content/
-│   │   ├── content.css           # Scoped YouTube overlays, grid reflow & adaptive HUD
-│   │   └── content.js            # YouTube DOM scanner, filter engine & quick actions
+│   │   ├── content.css           # Scoped YouTube overlays, empty-state banner & adaptive HUD
+│   │   └── content.js            # Manual-scan YouTube DOM filter engine & 4-layer extractor
 │   ├── popup/
-│   │   ├── popup.html            # Extension popup markup (Filters / Vault / Channels)
-│   │   ├── popup.css             # Studio Alabaster design system styles
-│   │   ├── popup.js              # Filter controls, presets, keyword chips & tab sync
+│   │   ├── popup.html            # Extension popup markup (Telemetry / Filters / Vault / Channels)
+│   │   ├── popup.css             # Dark Studio Telemetry design system styles
+│   │   ├── popup.js              # Filter controls, presets, keyword chips & manual scan triggers
 │   │   └── vault-panel.js        # Inspo Vault notes, CSV export & muted channel manager
 │   └── shared/
 │       ├── defaults.js           # Default settings & built-in viral discovery presets
@@ -127,4 +130,4 @@ Regenerate crisp anti-aliased PNG icons (`16px`–`128px`) from pure Python:
 python scripts/generate_icons.py
 ```
 
-Open `tests/parser.test.html` directly in Chrome to run the parser and filter engine unit test suite (8 test cases covering view/age/duration parsing, velocity clamping, tier classification, muted channels, and keyword filters).
+Open `tests/parser.test.html` directly in Chrome to run the 10-case unit test suite covering view/age/duration parsing, velocity clamping, unparsed-metadata guards, Shorts handling, muted channels, and keyword filters.
