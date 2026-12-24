@@ -1,12 +1,14 @@
 /**
- * Outlier — Popup Controller for Filters, Presets, Keyword Chips, and Live Tab Sync.
+ * Outlier — Popup Controller for Filters, Presets, Keyword Chips, Telemetry, and Manual Scan Triggers.
  */
 (function () {
   'use strict';
 
   const { Defaults, Parser, Storage } = globalThis.Outlier;
 
-  const VELOCITY_STEPS = [null, 200, 500, 1000, 2500, 5000, 10000, 25000, 50000];
+  // 9 evenly spaced stops matching tick labels at indices 0, 2, 4, 6, 8:
+  // Off, 100, 250, 500, 1K, 2.5K, 5K, 10K, 25K
+  const VELOCITY_STEPS = [null, 100, 250, 500, 1000, 2500, 5000, 10000, 25000];
 
   const state = {
     settings: Defaults.DEFAULT_SETTINGS,
@@ -25,6 +27,9 @@
     els.masterToggle = document.getElementById('master-toggle');
     els.liveStatus = document.getElementById('live-status');
     els.liveSubtext = document.getElementById('live-subtext');
+    els.statTotal = document.getElementById('stat-total');
+    els.statMatched = document.getElementById('stat-matched');
+    els.statHidden = document.getElementById('stat-hidden');
     els.vaultCount = document.getElementById('vault-count');
     els.mutedCount = document.getElementById('muted-count');
 
@@ -67,9 +72,10 @@
     els.displayModeSegmented = document.getElementById('display-mode-segmented');
     els.toggleVelocityBadge = document.getElementById('toggle-velocity-badge');
     els.toggleFloatingHud = document.getElementById('toggle-floating-hud');
-    els.toggleAutoScan = document.getElementById('toggle-auto-scan');
 
     els.resetFiltersBtn = document.getElementById('reset-filters-btn');
+    els.clearViewBtn = document.getElementById('clear-view-btn');
+    els.scanMoreBtn = document.getElementById('scan-more-btn');
     els.primaryActionBtn = document.getElementById('primary-action-btn');
   }
 
@@ -104,36 +110,68 @@
     els.vaultCount.textContent = String(state.vault.length);
     els.mutedCount.textContent = String(state.mutedChannels.length);
 
+    const hasScanned = Boolean(state.liveStats && state.liveStats.hasScanned);
+
+    if (hasScanned) {
+      els.statTotal.textContent = String(state.liveStats.total);
+      els.statMatched.textContent = String(state.liveStats.matched);
+      els.statHidden.textContent = String(state.liveStats.hidden);
+      const top = state.liveStats.topReasons && state.liveStats.topReasons[0];
+      els.statHidden.title = top
+        ? `Top filter reason: ${top[1]} ${Parser.formatReasonLabel(top[0])}`
+        : '';
+    } else {
+      els.statTotal.textContent = '—';
+      els.statMatched.textContent = '—';
+      els.statHidden.textContent = '—';
+      els.statHidden.title = '';
+    }
+
     if (!state.isYouTubeTab) {
       els.liveStatus.textContent = state.settings.enabled ? 'Standby' : 'Paused';
       els.liveStatus.className = 'status-pill';
-      els.liveSubtext.textContent = 'Open YouTube to filter your feed live';
+      els.liveSubtext.textContent = 'Open YouTube, then click Scan feed';
       els.primaryActionBtn.textContent = 'Open YouTube';
+      els.clearViewBtn.hidden = true;
+      els.scanMoreBtn.hidden = true;
       return;
     }
 
-    els.primaryActionBtn.textContent = 'Scan more videos';
     if (!state.settings.enabled) {
       els.liveStatus.textContent = 'Paused';
       els.liveStatus.className = 'status-pill is-paused';
-      els.liveSubtext.textContent = 'Toggle on to filter your YouTube feed';
+      els.liveSubtext.textContent = 'Enable Outlier and click Scan feed';
+      els.primaryActionBtn.textContent = 'Scan feed';
+      els.clearViewBtn.hidden = true;
+      els.scanMoreBtn.hidden = true;
       return;
     }
 
-    if (state.liveStats) {
+    if (hasScanned) {
+      els.clearViewBtn.hidden = false;
+      els.scanMoreBtn.hidden = state.liveStats.pageType === 'channel';
+      els.primaryActionBtn.textContent = 'Rescan';
+
       if (state.liveStats.pageType === 'channel') {
         els.liveStatus.textContent = 'Channel view';
         els.liveStatus.className = 'status-pill is-live';
-        els.liveSubtext.textContent = 'Velocity badges active (catalog unfiltered)';
+        els.liveSubtext.textContent = 'Catalog preserved · velocity badges active';
       } else {
         els.liveStatus.textContent = `${state.liveStats.matched} viral`;
         els.liveStatus.className = 'status-pill is-live';
-        els.liveSubtext.textContent = `${state.liveStats.hidden} filtered out of ${state.liveStats.total} scanned`;
+        const top = state.liveStats.topReasons && state.liveStats.topReasons[0];
+        els.liveSubtext.textContent =
+          state.liveStats.matched === 0 && top
+            ? `0 matched · most filtered by ${Parser.formatReasonLabel(top[0])}`
+            : `Scanned ${state.liveStats.total} videos on this feed`;
       }
     } else {
-      els.liveStatus.textContent = 'Active';
-      els.liveStatus.className = 'status-pill is-live';
-      els.liveSubtext.textContent = 'Filtering YouTube feed in real time';
+      els.clearViewBtn.hidden = true;
+      els.scanMoreBtn.hidden = true;
+      els.primaryActionBtn.textContent = 'Scan feed';
+      els.liveStatus.textContent = 'Ready';
+      els.liveStatus.className = 'status-pill';
+      els.liveSubtext.textContent = 'Manual scan — click Scan feed to filter';
     }
   }
 
@@ -197,9 +235,12 @@
     const s = state.settings;
     renderPresets();
 
-    // Velocity slider
+    // Velocity slider with visual progress fill
     const sliderIdx = velocityToSliderIndex(s.minVelocityPerHour);
     els.velocitySlider.value = String(sliderIdx);
+    const pct = (sliderIdx / (VELOCITY_STEPS.length - 1)) * 100;
+    els.velocitySlider.style.setProperty('--fill', `${pct}%`);
+
     if (s.minVelocityPerHour === null || s.minVelocityPerHour === 0) {
       els.velocityDisplay.textContent = 'Off';
       els.velocityDaily.textContent = 'Any pace';
@@ -208,7 +249,6 @@
       els.velocityDaily.textContent = `${Parser.formatCompactNumber(s.minVelocityPerHour * 24)}/day`;
     }
 
-    // View inputs (don't clobber active typing)
     if (document.activeElement !== els.minViewsInput) {
       els.minViewsInput.value = s.minViews !== null ? Parser.formatCompactNumber(s.minViews) : '';
     }
@@ -221,13 +261,11 @@
       chip.classList.toggle('is-active', s.minViews === target);
     });
 
-    // Age segmented
     els.ageSegmented.querySelectorAll('button').forEach((btn) => {
       const target = btn.dataset.age === '' ? null : Number(btn.dataset.age);
       btn.classList.toggle('is-active', s.maxAgeHours === target);
     });
 
-    // Duration segmented
     els.durationSegmented.querySelectorAll('button').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.duration === s.durationBucket);
     });
@@ -241,24 +279,20 @@
         s.maxDurationSec !== null ? String(Math.round(s.maxDurationSec / 60)) : '';
     }
 
-    // Feed hygiene checkboxes
     els.toggleHideShorts.checked = Boolean(s.hideShorts);
     els.toggleOnlyShorts.checked = Boolean(s.onlyShorts);
     els.toggleHideLive.checked = Boolean(s.hideLive);
     els.toggleHideWatched.checked = Boolean(s.hideWatched);
     els.toggleHideAds.checked = Boolean(s.hideAdsAndMixes);
 
-    // Keywords
     renderKeywordTags(els.includeTagList, s.includeKeywords || [], false);
     renderKeywordTags(els.excludeTagList, s.excludeKeywords || [], true);
 
-    // Display mode & overlays
     els.displayModeSegmented.querySelectorAll('button').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.mode === s.displayMode);
     });
     els.toggleVelocityBadge.checked = Boolean(s.showVelocityBadge);
     els.toggleFloatingHud.checked = Boolean(s.showFloatingHud);
-    els.toggleAutoScan.checked = Boolean(s.autoScanFeed);
   }
 
   function addKeywordsFromInput(inputEl, isExclude) {
@@ -278,12 +312,10 @@
   }
 
   function bindFilterEvents() {
-    // Master toggle
     els.masterToggle.addEventListener('change', () => {
       updateSettings({ enabled: els.masterToggle.checked }, false);
     });
 
-    // Tabs
     els.tabs.forEach((tab) => {
       tab.addEventListener('click', () => {
         const target = tab.dataset.tab;
@@ -300,7 +332,6 @@
       });
     });
 
-    // Custom preset creation
     els.openSavePresetBtn.addEventListener('click', () => {
       els.presetCreator.hidden = false;
       els.presetNameInput.value = '';
@@ -331,14 +362,12 @@
       if (e.key === 'Escape') els.presetCreator.hidden = true;
     });
 
-    // Velocity slider
     els.velocitySlider.addEventListener('input', () => {
       const idx = Number(els.velocitySlider.value);
       const val = VELOCITY_STEPS[idx] ?? null;
       updateSettings({ minVelocityPerHour: val });
     });
 
-    // Quick min-views chips
     els.minViewsChips.querySelectorAll('.chip').forEach((chip) => {
       chip.addEventListener('click', () => {
         const val = chip.dataset.views === '' ? null : Number(chip.dataset.views);
@@ -346,7 +375,6 @@
       });
     });
 
-    // Min/Max views text inputs (parse shorthand like "25k", "1.2m")
     const commitViewInputs = () => {
       const minVal = els.minViewsInput.value.trim()
         ? Parser.parseViewCount(els.minViewsInput.value)
@@ -359,7 +387,6 @@
     els.minViewsInput.addEventListener('change', commitViewInputs);
     els.maxViewsInput.addEventListener('change', commitViewInputs);
 
-    // Age segmented
     els.ageSegmented.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => {
         const val = btn.dataset.age === '' ? null : Number(btn.dataset.age);
@@ -367,7 +394,6 @@
       });
     });
 
-    // Duration segmented
     els.durationSegmented.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => {
         updateSettings({ durationBucket: btn.dataset.duration });
@@ -386,7 +412,6 @@
     els.minDurationInput.addEventListener('change', commitDurationInputs);
     els.maxDurationInput.addEventListener('change', commitDurationInputs);
 
-    // Feed hygiene toggles (keep Hide Shorts and Shorts Only mutually exclusive)
     els.toggleHideShorts.addEventListener('change', () => {
       const hideShorts = els.toggleHideShorts.checked;
       updateSettings({
@@ -411,7 +436,6 @@
       updateSettings({ hideAdsAndMixes: els.toggleHideAds.checked });
     });
 
-    // Keyword chip inputs
     const bindTagInput = (inputEl, isExclude) => {
       inputEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ',') {
@@ -430,7 +454,6 @@
     bindTagInput(els.includeKeywordInput, false);
     bindTagInput(els.excludeKeywordInput, true);
 
-    // Display mode & overlays
     els.displayModeSegmented.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => {
         updateSettings({ displayMode: btn.dataset.mode }, false);
@@ -442,11 +465,7 @@
     els.toggleFloatingHud.addEventListener('change', () => {
       updateSettings({ showFloatingHud: els.toggleFloatingHud.checked }, false);
     });
-    els.toggleAutoScan.addEventListener('change', () => {
-      updateSettings({ autoScanFeed: els.toggleAutoScan.checked }, false);
-    });
 
-    // Footer buttons
     els.resetFiltersBtn.addEventListener('click', async () => {
       state.settings = await Storage.saveSettings({ ...Defaults.DEFAULT_SETTINGS });
       renderFilters();
@@ -454,11 +473,33 @@
       refreshActiveTabStats();
     });
 
+    els.clearViewBtn.addEventListener('click', () => {
+      if (!state.isYouTubeTab || !state.activeTabId) return;
+      chrome.tabs.sendMessage(state.activeTabId, { type: 'OUTLIER_RESET_VIEW' }, (res) => {
+        if (!chrome.runtime.lastError && res && res.stats) {
+          state.liveStats = res.stats;
+        }
+        renderHeader();
+      });
+    });
+
+    els.scanMoreBtn.addEventListener('click', () => {
+      if (!state.isYouTubeTab || !state.activeTabId) return;
+      chrome.tabs.sendMessage(state.activeTabId, { type: 'OUTLIER_TRIGGER_SCAN_MORE' }, () => {
+        void chrome.runtime.lastError;
+        setTimeout(refreshActiveTabStats, 1100);
+      });
+    });
+
     els.primaryActionBtn.addEventListener('click', () => {
       if (state.isYouTubeTab && state.activeTabId) {
-        chrome.tabs.sendMessage(state.activeTabId, { type: 'OUTLIER_TRIGGER_SCAN' }, () => {
-          void chrome.runtime.lastError;
-          setTimeout(refreshActiveTabStats, 450);
+        chrome.tabs.sendMessage(state.activeTabId, { type: 'OUTLIER_TRIGGER_SCAN' }, (res) => {
+          if (!chrome.runtime.lastError && res && res.stats) {
+            state.liveStats = res.stats;
+            renderHeader();
+          } else {
+            setTimeout(refreshActiveTabStats, 300);
+          }
         });
       } else {
         chrome.tabs.create({ url: 'https://www.youtube.com/' });
