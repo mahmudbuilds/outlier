@@ -57,16 +57,19 @@
       </div>
     </div>
 
-    <!-- Primary Tab Bar -->
+    <!-- Primary 4-Tab Bar -->
     <nav class="tabs" role="tablist" aria-label="Outlier sections">
       <button type="button" class="tab is-active" role="tab" aria-selected="true" data-tab="filters">
         Filters
+      </button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="matches">
+        Matches <span class="tab-count tab-count--viral" id="matches-count">0</span>
       </button>
       <button type="button" class="tab" role="tab" aria-selected="false" data-tab="vault">
         Vault <span class="tab-count" id="vault-count">0</span>
       </button>
       <button type="button" class="tab" role="tab" aria-selected="false" data-tab="channels">
-        Channels <span class="tab-count" id="muted-count">0</span>
+        Muted <span class="tab-count" id="muted-count">0</span>
       </button>
     </nav>
 
@@ -83,7 +86,6 @@
           <div class="preset-list" id="preset-list"></div>
           <p class="section-hint" id="preset-description"></p>
 
-          <!-- Inline Custom Preset Creator -->
           <div class="inline-creator" id="preset-creator" hidden>
             <input
               type="text"
@@ -267,6 +269,13 @@
           </div>
           <div class="stack-toggles">
             <label class="toggle-row toggle-row--plain">
+              <span>Sort feed matches by highest viral velocity</span>
+              <span class="mini-switch">
+                <input type="checkbox" id="toggle-sort-velocity" />
+                <span class="mini-switch-track"></span>
+              </span>
+            </label>
+            <label class="toggle-row toggle-row--plain">
               <span>Show viral velocity badge on thumbnails</span>
               <span class="mini-switch">
                 <input type="checkbox" id="toggle-velocity-badge" />
@@ -284,7 +293,18 @@
         </div>
       </section>
 
-      <!-- PANEL 2: VAULT (SAVED VIRAL CHANNELS) -->
+      <!-- PANEL 2: LIVE MATCHES LEADERBOARD -->
+      <section class="panel" id="panel-matches" role="tabpanel" hidden>
+        <div class="panel-toolbar">
+          <div>
+            <h2>Top breakout matches</h2>
+            <p class="section-hint">Ranked by viral velocity (views/hr) from your latest scan</p>
+          </div>
+        </div>
+        <div class="matches-list" id="matches-list"></div>
+      </section>
+
+      <!-- PANEL 3: VAULT (SAVED VIRAL CHANNELS) -->
       <section class="panel" id="panel-vault" role="tabpanel" hidden>
         <div class="panel-toolbar">
           <div>
@@ -303,7 +323,7 @@
         <div class="vault-list" id="vault-list"></div>
       </section>
 
-      <!-- PANEL 3: MUTED CHANNELS & CUSTOM PRESETS -->
+      <!-- PANEL 4: MUTED CHANNELS & CUSTOM PRESETS -->
       <section class="panel" id="panel-channels" role="tabpanel" hidden>
         <div class="section">
           <div class="section-head">
@@ -335,6 +355,9 @@
       </section>
     </main>
 
+    <!-- Inline Feedback Toast -->
+    <div class="popup-toast" id="popup-toast" hidden></div>
+
     <!-- Sticky Action Footer -->
     <footer class="footer">
       <div class="footer-left">
@@ -342,12 +365,12 @@
           Reset
         </button>
         <button type="button" class="btn btn--ghost" id="clear-view-btn" hidden title="Restore unfiltered YouTube feed">
-          Clear view
+          Clear
         </button>
       </div>
       <div class="footer-right">
-        <button type="button" class="btn btn--secondary" id="scan-more-btn" hidden title="Load one more YouTube feed batch and scan">
-          Scan more
+        <button type="button" class="btn btn--secondary" id="rescan-btn" hidden title="Re-evaluate currently loaded cards">
+          Rescan
         </button>
         <button type="button" class="btn btn--primary" id="primary-action-btn">
           Open YouTube
