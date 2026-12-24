@@ -28,6 +28,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -254,6 +258,23 @@ body {
   overflow-x: hidden;
   scrollbar-width: thin;
   scrollbar-color: #CBD3E1 transparent;
+}
+
+.panels::-webkit-scrollbar {
+  width: 6px;
+}
+
+.panels::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.panels::-webkit-scrollbar-thumb {
+  background: #CBD3E1;
+  border-radius: 999px;
+}
+
+.panels::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
 }
 
 .panel {
