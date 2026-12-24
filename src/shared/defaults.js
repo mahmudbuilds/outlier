@@ -8,10 +8,29 @@
   const Outlier = (root.Outlier = root.Outlier || {});
 
   const BUILTIN_PRESETS = {
+    discovery: {
+      id: 'discovery',
+      name: 'Discovery',
+      description: 'Balanced scout — 10K+ views within 14 days, ≥ 100/hr',
+      filters: {
+        minViews: 10000,
+        maxViews: null,
+        maxAgeHours: 336,
+        minVelocityPerHour: 100,
+        durationBucket: 'any',
+        minDurationSec: null,
+        maxDurationSec: null,
+        hideShorts: true,
+        onlyShorts: false,
+        hideLive: true,
+        hideWatched: false,
+        hideAdsAndMixes: true,
+      },
+    },
     breakout: {
       id: 'breakout',
-      name: 'Breakout',
-      description: 'Fresh videos exploding in the last 48 hours',
+      name: 'Breakout 48h',
+      description: 'Fresh videos exploding in the last 48 hours (25K+ views)',
       filters: {
         minViews: 25000,
         maxViews: null,
@@ -30,7 +49,7 @@
     'viral-week': {
       id: 'viral-week',
       name: 'Viral Week',
-      description: 'High-momentum hits from the past 7 days',
+      description: 'High-momentum hits from the past 7 days (100K+ views)',
       filters: {
         minViews: 100000,
         maxViews: null,
@@ -49,38 +68,38 @@
     'rising-gems': {
       id: 'rising-gems',
       name: 'Rising Gems',
-      description: 'Replicable 8m+ videos (20K–1M views, last 14d)',
+      description: 'Replicable 8m+ long-form hits (15K–1M views, last 30d)',
       filters: {
-        minViews: 20000,
+        minViews: 15000,
         maxViews: 1000000,
-        maxAgeHours: 336,
-        minVelocityPerHour: 200,
+        maxAgeHours: 720,
+        minVelocityPerHour: 100,
         durationBucket: 'custom',
         minDurationSec: 480,
         maxDurationSec: null,
         hideShorts: true,
         onlyShorts: false,
         hideLive: true,
-        hideWatched: true,
+        hideWatched: false,
         hideAdsAndMixes: true,
       },
     },
     'viral-shorts': {
       id: 'viral-shorts',
       name: 'Viral Shorts',
-      description: 'Fast-growing Shorts over 200K views this week',
+      description: 'High-traction Shorts over 100K views',
       filters: {
-        minViews: 200000,
+        minViews: 100000,
         maxViews: null,
-        maxAgeHours: 168,
-        minVelocityPerHour: 1500,
+        maxAgeHours: null,
+        minVelocityPerHour: null,
         durationBucket: 'any',
         minDurationSec: null,
         maxDurationSec: null,
         hideShorts: false,
         onlyShorts: true,
         hideLive: true,
-        hideWatched: true,
+        hideWatched: false,
         hideAdsAndMixes: true,
       },
     },
@@ -107,14 +126,13 @@
 
   const DEFAULT_SETTINGS = {
     enabled: true,
-    activePreset: 'breakout',
-    ...BUILTIN_PRESETS.breakout.filters,
+    activePreset: 'discovery',
+    ...BUILTIN_PRESETS.discovery.filters,
     includeKeywords: [],
     excludeKeywords: [],
     displayMode: 'hide', // 'hide' | 'dim'
     showVelocityBadge: true,
     showFloatingHud: true,
-    autoScanFeed: true,
   };
 
   const STORAGE_KEYS = {
@@ -140,6 +158,7 @@
       ? merged.excludeKeywords.map((k) => String(k).trim().toLowerCase()).filter(Boolean)
       : [];
     merged.displayMode = merged.displayMode === 'dim' ? 'dim' : 'hide';
+    delete merged.autoScanFeed;
     return merged;
   }
 
