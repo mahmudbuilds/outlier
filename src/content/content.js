@@ -1,7 +1,10 @@
 /**
- * Outlier — YouTube Content Script (Manual-Scan Architecture).
- * Never scans or auto-scrolls on page load; filters only when the user explicitly clicks Scan.
- * Uses a 4-layer class-agnostic DOM extractor compatible with both classic ytd-* and modern yt-lockup-view-model cards.
+ * Outlier — YouTube Content Script (Active-Page Scoped, Manual-Scan Architecture).
+ * - Never auto-scans on page load or auto-scrolls in the background.
+ * - Scopes all queries to the active visible YouTube SPA page (ignoring hidden cached pages).
+ * - Cleans up stale HUDs/overlays on reload so controls always stay live.
+ * - Dynamically waits for YouTube to fetch & render new cards on "Load & scan more".
+ * - Returns ranked matched viral videos to the popup Matches leaderboard.
  */
 (function () {
   'use strict';
@@ -34,9 +37,6 @@
     'grid-shelf-view-model:has(ytm-shorts-lockup-view-model)',
   ].join(', ');
 
-  const VIEW_LINE_RE = /^(?:[\d.,\s]+\s*[kmb]?\s+(?:views?|watching)|no\s+views?)$/i;
-  const AGE_LINE_RE =
-    /^(?:(?:streamed|premiered)\s+)?(?:\d+(?:\.\d+)?\s+(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mo|years?|yrs?)\s+ago|just\s+now|moments\s+ago)$/i;
   const DURATION_LINE_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
 
   const state = {
@@ -47,8 +47,10 @@
     mutedKeySet: new Set(),
     customPresets: [],
     hasScanned: false,
-    isLoadingBatch: false,
+    isBusy: false,
+    busyLabel: '',
     hudMinimized: false,
+    matches: [],
     stats: {
       matched: 0,
       hidden: 0,
@@ -73,6 +75,10 @@
       .replace(/"/g, '&quot;');
   }
 
+  function cleanText(str) {
+    return String(str || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
   function getPageType() {
     const path = location.pathname || '/';
     if (
@@ -93,6 +99,43 @@
     return pageType === 'feed' || pageType === 'search' || pageType === 'watch';
   }
 
+  /**
+   * Return the active visible YouTube SPA page container so we never scan or scroll
+   * hidden cached <ytd-browse hidden> or <ytd-search hidden> elements.
+   */
+  function getActivePageRoot(pageType) {
+    if (pageType === 'watch') {
+      return (
+        document.querySelector('ytd-watch-flexy:not([hidden]) #secondary') ||
+        document.querySelector('ytd-watch-flexy:not([hidden])') ||
+        document.body
+      );
+    }
+    if (pageType === 'search') {
+      return document.querySelector('ytd-search:not([hidden])') || document.body;
+    }
+    const visibleBrowses = Array.from(document.querySelectorAll('ytd-browse')).filter(
+      (el) => !el.hasAttribute('hidden') && el.style.display !== 'none'
+    );
+    if (visibleBrowses.length > 0) {
+      return visibleBrowses[visibleBrowses.length - 1];
+    }
+    return document.querySelector('ytd-page-manager') || document.body;
+  }
+
+  function isInsideHiddenSpaPage(el) {
+    return Boolean(
+      el.closest('ytd-browse[hidden], ytd-search[hidden], ytd-watch-flexy[hidden], ytd-page-manager > [hidden]')
+    );
+  }
+
+  function getActiveCards(pageType) {
+    const root = getActivePageRoot(pageType);
+    return Array.from(root.querySelectorAll(CARD_SELECTORS)).filter(
+      (card) => !isInsideHiddenSpaPage(card)
+    );
+  }
+
   function extractVideoId(href) {
     if (!href) return '';
     const match = href.match(/(?:[?&]v=|\/shorts\/)([a-zA-Z0-9_-]{11})/);
@@ -105,16 +148,8 @@
     return match ? match[1] : '';
   }
 
-  function cleanText(str) {
-    return String(str || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
-  }
-
   /**
-   * 4-layer YouTube card metadata extractor:
-   * 1) Classic Polymer selectors (ytd-rich-grid-media, ytd-video-renderer)
-   * 2) Modern ViewModel selectors (yt-lockup-view-model, both -wiz and non-wiz classes)
-   * 3) Class-agnostic leaf text scanner for views, age, and duration
-   * 4) aria-label accessibility string fallback
+   * 4-layer YouTube card metadata extractor compatible with Polymer & ViewModel cards.
    */
   function extractCardMetadata(card) {
     const tag = card.tagName.toLowerCase();
@@ -164,7 +199,6 @@
       linkEl;
     const title = titleEl ? cleanText(titleEl.getAttribute('title') || titleEl.textContent) : '';
 
-    // Channel link & name (handles avatar-only channel links in modern yt-lockup-view-model)
     const channelLink =
       card.querySelector('ytd-channel-name a') ||
       card.querySelector('#channel-name a') ||
@@ -192,7 +226,6 @@
       channelName = cleanText(explicitChannelText.textContent);
     }
 
-    // Collect metadata candidates from known containers first, then leaf spans
     let views = null;
     let ageHours = null;
     let ageText = '';
@@ -204,69 +237,34 @@
     );
     let isUpcoming = Boolean(card.querySelector('[overlay-style="UPCOMING"]'));
 
-    const inspectFragment = (txt) => {
-      if (!txt || txt.length > 90) return;
-      if (txt === title) return;
+    const applyExtracted = (txt) => {
+      if (!txt || txt.length > 140 || txt === title) return;
       const lower = txt.toLowerCase();
-
       if (lower === 'live') {
         isLive = true;
         return;
       }
-      if (lower === 'upcoming' || lower.includes('scheduled') || lower.includes('premieres')) {
-        isUpcoming = true;
-        return;
-      }
-
       if (durationSec === null && DURATION_LINE_RE.test(txt)) {
         durationSec = Parser.parseDurationSeconds(txt);
         return;
       }
-
-      if (lower.includes('watching')) {
-        isLive = true;
-        if (views === null) views = Parser.parseViewCount(txt);
-        return;
-      }
-
-      if (views === null && VIEW_LINE_RE.test(txt)) {
-        views = Parser.parseViewCount(txt);
-        return;
-      }
-
-      if (ageHours === null && AGE_LINE_RE.test(txt)) {
-        const parsedAge = Parser.parseAgeHours(txt);
-        if (parsedAge !== null) {
-          ageHours = parsedAge;
-          ageText = txt;
-        }
-        return;
-      }
-
-      // Some modern cards combine "142K views • 3 hours ago" inside one string
-      if (txt.includes('•') || txt.includes('·')) {
-        const parts = txt.split(/[•·]/).map(cleanText).filter(Boolean);
-        for (const p of parts) {
-          if (views === null && VIEW_LINE_RE.test(p)) {
-            views = Parser.parseViewCount(p);
-          } else if (ageHours === null && AGE_LINE_RE.test(p)) {
-            const parsedAge = Parser.parseAgeHours(p);
-            if (parsedAge !== null) {
-              ageHours = parsedAge;
-              ageText = p;
-            }
-          }
-        }
+      const metrics = Parser.extractMetricsFromText(txt);
+      if (metrics.isLive) isLive = true;
+      if (metrics.isUpcoming) isUpcoming = true;
+      if (views === null && metrics.views !== null) views = metrics.views;
+      if (ageHours === null && metrics.ageHours !== null) {
+        ageHours = metrics.ageHours;
+        ageText = metrics.ageText;
       }
     };
 
-    // Layers 1 & 2: Targeted metadata & badge nodes
+    // Layers 1 & 2: Polymer + ViewModel metadata containers
     const targetedNodes = card.querySelectorAll(
-      '#metadata-line span, ' +
-        'yt-content-metadata-view-model span, ' +
+      '#metadata-line, #metadata-line span, ' +
+        'yt-content-metadata-view-model, yt-content-metadata-view-model span, ' +
         'yt-lockup-metadata-view-model span, ' +
-        '[class*="metadata-row"] span, ' +
-        '[class*="MetadataRow"] span, ' +
+        '[class*="metadata-row"], [class*="metadata-row"] span, ' +
+        '[class*="MetadataRow"], [class*="MetadataRow"] span, ' +
         'ytd-thumbnail-overlay-time-status-renderer, ' +
         'yt-thumbnail-badge-view-model, ' +
         'badge-shape'
@@ -275,57 +273,42 @@
     for (const node of targetedNodes) {
       if (node.closest('.outlier-velocity-badge, .outlier-card-actions')) continue;
       const txt = cleanText(node.textContent);
-      inspectFragment(txt);
-      // Capture channel name from first metadata row if still blank
+      applyExtracted(txt);
+
       if (
         !channelName &&
         txt &&
         txt !== title &&
         txt.length < 60 &&
-        !VIEW_LINE_RE.test(txt) &&
-        !AGE_LINE_RE.test(txt) &&
+        node.children.length === 0 &&
         !DURATION_LINE_RE.test(txt) &&
-        !txt.includes('•') &&
-        !txt.includes('views') &&
-        node.closest('yt-content-metadata-view-model, [class*="metadata-row"]')
+        !/views?|ago|watching|streamed|premiered|•|·/i.test(txt) &&
+        node.closest('yt-content-metadata-view-model, [class*="metadata-row"], [class*="MetadataRow"]')
       ) {
         channelName = txt;
       }
     }
 
-    // Layer 3: Class-agnostic leaf element scan if anything is still missing
+    // Layer 3: Class-agnostic leaf element scan
     if (views === null || ageHours === null || durationSec === null) {
       const leafNodes = card.querySelectorAll('span, yt-formatted-string, div');
       for (const node of leafNodes) {
         if (node.children.length > 0) continue;
         if (node.closest('.outlier-velocity-badge, .outlier-card-actions')) continue;
         if (titleEl && (node === titleEl || titleEl.contains(node))) continue;
-        inspectFragment(cleanText(node.textContent));
+        applyExtracted(cleanText(node.textContent));
         if (views !== null && ageHours !== null && durationSec !== null) break;
       }
     }
 
-    // Layer 4: aria-label accessibility string fallback across links/headings
+    // Layer 4: aria-label accessibility string fallback
     if (views === null || ageHours === null || durationSec === null) {
       const labeledEls = card.querySelectorAll('[aria-label]');
       for (const el of labeledEls) {
         if (el.closest('.outlier-velocity-badge, .outlier-card-actions')) continue;
         const label = cleanText(el.getAttribute('aria-label'));
         if (!label || label.length < 10) continue;
-
-        if (views === null) {
-          const vm = label.match(/([\d.,]+\s*[KMB]?\s+views?|No views)/i);
-          if (vm) views = Parser.parseViewCount(vm[1]);
-        }
-        if (ageHours === null) {
-          const am = label.match(
-            /((?:Streamed\s+|Premiered\s+)?\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago)/i
-          );
-          if (am) {
-            ageHours = Parser.parseAgeHours(am[1]);
-            ageText = am[1];
-          }
-        }
+        applyExtracted(label);
         if (durationSec === null) {
           const spoken = Parser.parseDurationSeconds(label);
           if (spoken !== null) durationSec = spoken;
@@ -385,20 +368,23 @@
   }
 
   function clearCardOverlays(card) {
+    card.removeAttribute('data-outlier-tier');
+    card.style.order = '';
     card.querySelectorAll('.outlier-velocity-badge, .outlier-card-actions').forEach((el) => el.remove());
   }
 
   function removeEmptyBanner() {
-    const existing = document.getElementById('outlier-empty-banner');
-    if (existing) existing.remove();
+    document.querySelectorAll('#outlier-empty-banner').forEach((el) => el.remove());
   }
 
-  function renderEmptyBanner(total, topReasons) {
+  function renderEmptyBanner(pageType, total, topReasons) {
     removeEmptyBanner();
+    const root = getActivePageRoot(pageType);
     const host =
-      document.querySelector('ytd-rich-grid-renderer #contents') ||
-      document.querySelector('ytd-section-list-renderer #contents') ||
-      document.querySelector('#primary-inner');
+      root.querySelector('ytd-rich-grid-renderer #contents') ||
+      root.querySelector('ytd-section-list-renderer #contents') ||
+      root.querySelector('#primary-inner') ||
+      root;
     if (!host) return;
 
     const banner = document.createElement('div');
@@ -417,20 +403,20 @@
         <span class="outlier-empty-dot"></span>
         <h3 class="outlier-empty-title">0 of ${total} videos matched your filters</h3>
       </div>
-      <p class="outlier-empty-desc">${escapeHtml(reasonText)} Try loading more videos from your feed, switching to Dim mode, or using the balanced Discovery preset.</p>
+      <p class="outlier-empty-desc">${escapeHtml(reasonText)} Load another batch of videos, switch to Dim mode, or relax filters to the Discovery preset.</p>
       <div class="outlier-empty-actions">
-        <button type="button" class="outlier-empty-btn outlier-empty-btn--primary" data-empty-action="scan-more">Scan more videos</button>
+        <button type="button" class="outlier-empty-btn outlier-empty-btn--primary" data-empty-action="load-more">+ Load &amp; scan more</button>
         <button type="button" class="outlier-empty-btn" data-empty-action="dim">Switch to Dim mode</button>
         <button type="button" class="outlier-empty-btn" data-empty-action="discovery">Use Discovery preset</button>
-        <button type="button" class="outlier-empty-btn" data-empty-action="reset">Reset view</button>
+        <button type="button" class="outlier-empty-btn" data-empty-action="reset">Restore feed</button>
       </div>
     `;
 
     banner.querySelectorAll('button[data-empty-action]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const act = btn.dataset.emptyAction;
-        if (act === 'scan-more') {
-          loadMoreAndScan();
+        if (act === 'load-more') {
+          await loadMoreAndScan();
         } else if (act === 'dim') {
           state.settings = await Storage.saveSettings({ displayMode: 'dim' });
           runScan();
@@ -452,6 +438,7 @@
     if (!thumbHost || !meta.videoId) return;
 
     card.classList.add('outlier-card-host');
+    card.dataset.outlierTier = evalResult.viralTier || 'normal';
     thumbHost.classList.add('outlier-thumb-host');
 
     const existingBadge = thumbHost.querySelector('.outlier-velocity-badge');
@@ -577,15 +564,15 @@
     if (state.hasScanned) runScan();
   }
 
-  /**
-   * Restore the YouTube feed completely to its untouched native state.
-   */
   function resetFeedView() {
     state.hasScanned = false;
+    state.matches = [];
     removeEmptyBanner();
 
-    document.querySelectorAll('.outlier-hidden, .outlier-dimmed').forEach((el) => {
-      el.classList.remove('outlier-hidden', 'outlier-dimmed');
+    document.querySelectorAll('.outlier-hidden, .outlier-dimmed, .outlier-card-host').forEach((el) => {
+      el.classList.remove('outlier-hidden', 'outlier-dimmed', 'outlier-card-host');
+      el.removeAttribute('data-outlier-tier');
+      el.style.order = '';
     });
     document.querySelectorAll('.outlier-velocity-badge, .outlier-card-actions').forEach((el) => {
       el.remove();
@@ -607,35 +594,41 @@
   }
 
   function applyShelfVisibility(pageType) {
+    const root = getActivePageRoot(pageType);
     const canFilter = state.hasScanned && state.settings.enabled && isFilterablePage(pageType);
 
-    document.querySelectorAll(AD_AND_PROMO_SELECTORS).forEach((node) => {
+    root.querySelectorAll(AD_AND_PROMO_SELECTORS).forEach((node) => {
+      if (isInsideHiddenSpaPage(node)) return;
       node.classList.toggle('outlier-hidden', canFilter && state.settings.hideAdsAndMixes);
     });
 
-    document.querySelectorAll(SHORTS_SHELF_SELECTORS).forEach((shelf) => {
+    root.querySelectorAll(SHORTS_SHELF_SELECTORS).forEach((shelf) => {
+      if (isInsideHiddenSpaPage(shelf)) return;
       const shouldHide = canFilter && state.settings.hideShorts && !state.settings.onlyShorts;
       shelf.classList.toggle('outlier-hidden', shouldHide);
     });
   }
 
-  /**
-   * Explicit manual scan of all currently loaded video cards on the page.
-   * Never runs automatically on page load or scrolls the page on its own.
-   */
   function runScan() {
     const pageType = getPageType();
     state.hasScanned = true;
     const canFilter = state.settings.enabled && isFilterablePage(pageType);
+    const shouldSort =
+      canFilter &&
+      state.settings.sortByVelocity &&
+      state.settings.displayMode === 'hide' &&
+      pageType !== 'watch';
 
     applyShelfVisibility(pageType);
 
-    const cards = document.querySelectorAll(CARD_SELECTORS);
+    const cards = getActiveCards(pageType);
     let matched = 0;
     let hidden = 0;
     let total = 0;
     let unparsed = 0;
     const reasonCounts = new Map();
+    const matchedList = [];
+    const seenIds = new Set();
 
     for (const card of cards) {
       if (
@@ -654,6 +647,7 @@
       if (meta.isAd) {
         card.classList.toggle('outlier-hidden', canFilter && state.settings.hideAdsAndMixes);
         card.classList.remove('outlier-dimmed');
+        card.style.order = '';
         continue;
       }
 
@@ -672,8 +666,36 @@
         matched += 1;
         card.classList.remove('outlier-hidden', 'outlier-dimmed');
         renderCardOverlays(card, meta, evalResult);
+
+        if (shouldSort) {
+          const score = evalResult.velocity !== null ? Math.min(evalResult.velocity, 9999999) : -1;
+          card.style.order = score >= 0 ? String(10000000 - score) : '10000001';
+        } else {
+          card.style.order = '';
+        }
+
+        if (meta.videoId && !seenIds.has(meta.videoId)) {
+          seenIds.add(meta.videoId);
+          matchedList.push({
+            videoId: meta.videoId,
+            videoUrl: meta.videoUrl,
+            title: meta.title,
+            channelName: meta.channelName,
+            channelHandle: meta.channelHandle,
+            channelUrl: meta.channelUrl,
+            views: meta.views,
+            ageHours: meta.ageHours,
+            ageText: meta.ageText,
+            durationSec: meta.durationSec,
+            velocity: evalResult.velocity,
+            viralTier: evalResult.viralTier,
+            thumbnailUrl: meta.thumbnailUrl,
+            isSaved: state.vaultIdSet.has(meta.videoId),
+          });
+        }
       } else {
         hidden += 1;
+        card.style.order = '';
         if (evalResult.reason) {
           reasonCounts.set(evalResult.reason, (reasonCounts.get(evalResult.reason) || 0) + 1);
         }
@@ -689,10 +711,19 @@
       }
     }
 
+    // Sort matches leaderboard: highest viral velocity first, then highest views
+    matchedList.sort((a, b) => {
+      const av = a.velocity ?? -1;
+      const bv = b.velocity ?? -1;
+      if (bv !== av) return bv - av;
+      return (b.views ?? -1) - (a.views ?? -1);
+    });
+    state.matches = matchedList.slice(0, 60);
+
     const topReasons = Array.from(reasonCounts.entries()).sort((a, b) => b[1] - a[1]);
 
     if (canFilter && state.settings.displayMode === 'hide' && total > 0 && matched === 0) {
-      renderEmptyBanner(total, topReasons);
+      renderEmptyBanner(pageType, total, topReasons);
     } else {
       removeEmptyBanner();
     }
@@ -710,41 +741,88 @@
 
     renderHud();
     reportStatsToBackground();
-    return state.stats;
+    return { stats: state.stats, matches: state.matches };
   }
 
   /**
-   * Manually loads one more batch of YouTube cards and rescans once settled.
-   * Only ever called when the user explicitly clicks "Scan more".
+   * Perform an explicit visual rescan with crisp feedback so the user sees it execute.
    */
-  function loadMoreAndScan() {
-    if (state.isLoadingBatch) return;
-    state.isLoadingBatch = true;
+  async function performVisualRescan() {
+    if (state.isBusy) return { stats: state.stats, matches: state.matches };
+    state.isBusy = true;
+    state.busyLabel = 'Scanning…';
     renderHud();
 
-    const prevCount = document.querySelectorAll(CARD_SELECTORS).length;
-    const continuation = document.querySelector('ytd-continuation-item-renderer');
+    await new Promise((r) => setTimeout(r, 180));
+    const result = runScan();
+    state.isBusy = false;
+    state.busyLabel = '';
+    renderHud();
+
+    showToast(`Scanned ${result.stats.total} videos · ${result.stats.matched} viral matches`);
+    return result;
+  }
+
+  /**
+   * Manually triggers YouTube's active-page continuation loader, waits dynamically
+   * until YouTube actually renders new cards (up to 3.4s), then runs a fresh scan.
+   */
+  async function loadMoreAndScan() {
+    if (state.isBusy) return { stats: state.stats, matches: state.matches, added: 0 };
+
+    const pageType = getPageType();
+    const activeRoot = getActivePageRoot(pageType);
+    const prevCount = getActiveCards(pageType).length;
     const prevY = window.scrollY;
 
-    if (continuation) {
-      continuation.scrollIntoView({ behavior: 'instant', block: 'center' });
-      setTimeout(() => {
-        window.scrollTo({ top: prevY, behavior: 'instant' });
-      }, 220);
+    state.isBusy = true;
+    state.busyLabel = 'Loading batch…';
+    renderHud();
+
+    const continuations = Array.from(
+      activeRoot.querySelectorAll('ytd-continuation-item-renderer')
+    ).filter((el) => !isInsideHiddenSpaPage(el));
+    const target = continuations[continuations.length - 1] || null;
+
+    if (target) {
+      target.scrollIntoView({ behavior: 'auto', block: 'center' });
     } else {
-      window.scrollBy({ top: 1000, behavior: 'smooth' });
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' });
     }
 
-    setTimeout(() => {
-      state.isLoadingBatch = false;
-      const stats = runScan();
-      const added = Math.max(0, document.querySelectorAll(CARD_SELECTORS).length - prevCount);
-      showToast(
-        added > 0
-          ? `Scanned +${added} new videos · ${stats.matched} matched`
-          : `Rescanned feed · ${stats.matched} matched`
-      );
-    }, 950);
+    // Dynamically wait for YouTube to fetch & append new video cards
+    const startedAt = Date.now();
+    let newCount = prevCount;
+    while (Date.now() - startedAt < 3400) {
+      await new Promise((r) => setTimeout(r, 220));
+      newCount = getActiveCards(pageType).length;
+      if (newCount > prevCount) {
+        // Give Polymer a brief moment to hydrate metadata on newly inserted cards
+        await new Promise((r) => setTimeout(r, 320));
+        break;
+      }
+      // Nudge scroll once mid-wait in case IntersectionObserver needed a scroll event
+      if (Date.now() - startedAt > 1100 && Date.now() - startedAt < 1400) {
+        window.scrollBy({ top: 300, behavior: 'auto' });
+      }
+    }
+
+    // Restore clean reading position
+    window.scrollTo({ top: Math.min(prevY, document.documentElement.scrollHeight), behavior: 'auto' });
+
+    const result = runScan();
+    const added = Math.max(0, getActiveCards(pageType).length - prevCount);
+    state.isBusy = false;
+    state.busyLabel = '';
+    renderHud();
+
+    showToast(
+      added > 0
+        ? `Loaded +${added} new videos · ${result.stats.matched} viral matches`
+        : `No more videos loaded yet · ${result.stats.matched} viral matches`
+    );
+
+    return { ...result, added };
   }
 
   function reportStatsToBackground() {
@@ -755,12 +833,13 @@
         stats: state.stats,
       });
     } catch (_) {
-      // Ignore transient extension context invalidation during reloads
+      // Ignore transient extension context invalidation
     }
   }
 
   function ensureHud() {
     if (hudRoot && document.body.contains(hudRoot)) return hudRoot;
+    document.querySelectorAll('#outlier-hud').forEach((el) => el.remove());
     hudRoot = document.createElement('div');
     hudRoot.id = 'outlier-hud';
     hudRoot.innerHTML = `
@@ -795,7 +874,7 @@
     clearTimeout(state.toastTimer);
     state.toastTimer = setTimeout(() => {
       if (hudToastEl) hudToastEl.style.display = 'none';
-    }, 3600);
+    }, 3800);
   }
 
   function buildPresetOptionsHtml() {
@@ -826,6 +905,7 @@
     const root = ensureHud();
     root.classList.remove('outlier-hud--hidden');
     root.dataset.scanned = state.hasScanned && state.settings.enabled ? 'true' : 'false';
+    root.dataset.busy = state.isBusy ? 'true' : 'false';
 
     const bar = root.querySelector('.outlier-hud-bar');
     if (!bar) return;
@@ -836,7 +916,14 @@
           <span class="outlier-hud-signal"></span>
           <span>${state.hasScanned ? `${state.stats.matched} viral` : 'Outlier'}</span>
         </span>
-        <button type="button" class="outlier-hud-btn outlier-hud-btn--icon" data-action="expand" title="Expand Outlier bar">Expand</button>
+        <button type="button" class="outlier-hud-btn outlier-hud-btn--icon" data-action="expand">Expand</button>
+      `;
+    } else if (state.isBusy) {
+      bar.innerHTML = `
+        <span class="outlier-hud-brand">
+          <span class="outlier-hud-signal"></span>
+          <span>${escapeHtml(state.busyLabel || 'Scanning…')}</span>
+        </span>
       `;
     } else if (!state.hasScanned) {
       bar.innerHTML = `
@@ -865,7 +952,7 @@
         <button type="button" class="outlier-hud-btn outlier-hud-btn--icon" data-action="minimize" title="Minimize">–</button>
       `;
     } else {
-      const dimLabel = state.settings.displayMode === 'dim' ? 'Dimmed' : 'Hidden';
+      const dimLabel = state.settings.displayMode === 'dim' ? 'dimmed' : 'hidden';
       bar.innerHTML = `
         <span class="outlier-hud-brand">
           <span class="outlier-hud-signal"></span>
@@ -877,17 +964,20 @@
         <span class="outlier-hud-divider"></span>
         <span class="outlier-hud-stats">
           <span class="outlier-hud-pill">${state.stats.matched} viral</span>
-          <span>${state.stats.hidden} ${dimLabel.toLowerCase()}</span>
+          <span>${state.stats.hidden} ${dimLabel}</span>
         </span>
-        <button type="button" class="outlier-hud-btn outlier-hud-btn--primary" data-action="scan-more" ${
-          state.isLoadingBatch ? 'disabled' : ''
-        }>
-          ${state.isLoadingBatch ? 'Loading…' : 'Scan more'}
+        <button type="button" class="outlier-hud-btn outlier-hud-btn--primary" data-action="load-more" title="Fetch next YouTube batch and scan">
+          + Load more
         </button>
-        <button type="button" class="outlier-hud-btn" data-action="toggle-mode" title="Toggle Hide vs Dim mode">
+        <button type="button" class="outlier-hud-btn" data-action="scan" title="Rescan currently visible cards">
+          Rescan
+        </button>
+        <button type="button" class="outlier-hud-btn" data-action="toggle-mode" title="Switch Hide vs Dim">
           ${state.settings.displayMode === 'dim' ? 'Hide' : 'Dim'}
         </button>
-        <button type="button" class="outlier-hud-btn" data-action="reset" title="Restore full feed">Reset</button>
+        <button type="button" class="outlier-hud-btn" data-action="reset" title="Restore unfiltered feed">
+          Clear
+        </button>
         <button type="button" class="outlier-hud-btn outlier-hud-btn--icon" data-action="minimize" title="Minimize">–</button>
       `;
     }
@@ -900,7 +990,7 @@
         const next = Defaults.applyPresetToSettings(state.settings, nextId, state.customPresets);
         state.settings = await Storage.saveSettings(next);
         if (state.hasScanned) {
-          runScan();
+          await performVisualRescan();
         } else {
           renderHud();
         }
@@ -914,10 +1004,12 @@
           if (!state.settings.enabled) {
             state.settings = await Storage.saveSettings({ enabled: true });
           }
-          const stats = runScan();
-          showToast(`Scanned ${stats.total} videos · ${stats.matched} viral matches`);
-        } else if (act === 'scan-more') {
-          loadMoreAndScan();
+          await performVisualRescan();
+        } else if (act === 'load-more') {
+          if (!state.settings.enabled) {
+            state.settings = await Storage.saveSettings({ enabled: true });
+          }
+          await loadMoreAndScan();
         } else if (act === 'toggle-mode') {
           const nextMode = state.settings.displayMode === 'dim' ? 'hide' : 'dim';
           state.settings = await Storage.saveSettings({ displayMode: nextMode });
@@ -951,12 +1043,10 @@
   }
 
   function setupListeners() {
-    // On YouTube SPA navigation, reset cleanly to Standby — never auto-scan
     window.addEventListener('yt-navigate-finish', () => {
       resetFeedView();
     });
 
-    // React to storage updates from popup: only re-apply if user has already scanned
     Storage.subscribe(async () => {
       await hydrateState();
       if (!state.settings.enabled) {
@@ -974,42 +1064,55 @@
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (!message || !message.type) return false;
-        if (message.type === 'OUTLIER_QUERY_STATS') {
-          sendResponse({ stats: state.stats });
-          return false;
-        }
-        if (message.type === 'OUTLIER_TRIGGER_SCAN') {
-          if (!state.settings.enabled) {
-            Storage.saveSettings({ enabled: true }).then((saved) => {
-              state.settings = saved;
-              const stats = runScan();
-              sendResponse({ ok: true, stats });
-            });
-            return true;
-          }
-          const stats = runScan();
-          sendResponse({ ok: true, stats });
-          return false;
-        }
-        if (message.type === 'OUTLIER_TRIGGER_SCAN_MORE') {
-          loadMoreAndScan();
+
+        if (message.type === 'OUTLIER_PING') {
           sendResponse({ ok: true });
           return false;
         }
-        if (message.type === 'OUTLIER_RESET_VIEW') {
-          resetFeedView();
-          sendResponse({ ok: true, stats: state.stats });
+
+        if (message.type === 'OUTLIER_QUERY_STATS') {
+          sendResponse({ stats: state.stats, matches: state.matches });
           return false;
         }
+
+        if (message.type === 'OUTLIER_TRIGGER_SCAN') {
+          (async () => {
+            if (!state.settings.enabled) {
+              state.settings = await Storage.saveSettings({ enabled: true });
+            }
+            const res = await performVisualRescan();
+            sendResponse({ ok: true, stats: res.stats, matches: res.matches });
+          })();
+          return true;
+        }
+
+        if (message.type === 'OUTLIER_TRIGGER_SCAN_MORE') {
+          (async () => {
+            if (!state.settings.enabled) {
+              state.settings = await Storage.saveSettings({ enabled: true });
+            }
+            const res = await loadMoreAndScan();
+            sendResponse({ ok: true, stats: res.stats, matches: res.matches, added: res.added });
+          })();
+          return true;
+        }
+
+        if (message.type === 'OUTLIER_RESET_VIEW') {
+          resetFeedView();
+          sendResponse({ ok: true, stats: state.stats, matches: [] });
+          return false;
+        }
+
         return false;
       });
     }
   }
 
   async function init() {
+    // Clean up any orphaned DOM nodes left behind by an earlier extension reload
+    document.querySelectorAll('#outlier-hud, #outlier-empty-banner').forEach((el) => el.remove());
     await hydrateState();
     setupListeners();
-    // Render HUD in Standby mode — never auto-scan or hide anything until user clicks Scan
     renderHud();
   }
 
