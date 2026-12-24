@@ -1,7 +1,7 @@
 /**
- * Outlier — YouTube Content Script.
- * Scans YouTube feed cards, filters by viral discovery criteria, injects velocity badges
- * & one-click Vault/Mute controls, and renders a lightweight floating HUD.
+ * Outlier — YouTube Content Script (Manual-Scan Architecture).
+ * Never scans or auto-scrolls on page load; filters only when the user explicitly clicks Scan.
+ * Uses a 4-layer class-agnostic DOM extractor compatible with both classic ytd-* and modern yt-lockup-view-model cards.
  */
 (function () {
   'use strict';
@@ -34,6 +34,11 @@
     'grid-shelf-view-model:has(ytm-shorts-lockup-view-model)',
   ].join(', ');
 
+  const VIEW_LINE_RE = /^(?:[\d.,\s]+\s*[kmb]?\s+(?:views?|watching)|no\s+views?)$/i;
+  const AGE_LINE_RE =
+    /^(?:(?:streamed|premiered)\s+)?(?:\d+(?:\.\d+)?\s+(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|mo|years?|yrs?)\s+ago|just\s+now|moments\s+ago)$/i;
+  const DURATION_LINE_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
+
   const state = {
     settings: Defaults.DEFAULT_SETTINGS,
     vault: [],
@@ -41,23 +46,33 @@
     mutedChannels: [],
     mutedKeySet: new Set(),
     customPresets: [],
-    stats: { matched: 0, hidden: 0, total: 0, enabled: true, pageType: 'feed' },
+    hasScanned: false,
+    isLoadingBatch: false,
     hudMinimized: false,
-    autoScanAttempts: 0,
-    lastAutoScanAt: 0,
-    scanTimer: null,
+    stats: {
+      matched: 0,
+      hidden: 0,
+      total: 0,
+      unparsed: 0,
+      enabled: true,
+      hasScanned: false,
+      pageType: 'feed',
+      topReasons: [],
+    },
     toastTimer: null,
-    observer: null,
   };
 
   let hudRoot = null;
   let hudToastEl = null;
 
-  /**
-   * Determine what type of YouTube page we're currently viewing.
-   * Channel pages show velocity badges without hiding the channel's catalog so you
-   * can study a discovered creator's full library undisturbed.
-   */
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   function getPageType() {
     const path = location.pathname || '/';
     if (
@@ -68,15 +83,9 @@
     ) {
       return 'channel';
     }
-    if (path.startsWith('/shorts/')) {
-      return 'shorts-player';
-    }
-    if (path.startsWith('/watch')) {
-      return 'watch';
-    }
-    if (path.startsWith('/results')) {
-      return 'search';
-    }
+    if (path.startsWith('/shorts/')) return 'shorts-player';
+    if (path.startsWith('/watch')) return 'watch';
+    if (path.startsWith('/results')) return 'search';
     return 'feed';
   }
 
@@ -96,30 +105,38 @@
     return match ? match[1] : '';
   }
 
+  function cleanText(str) {
+    return String(str || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
   /**
-   * Extract structured metadata from any supported YouTube video card element
-   * (supports both classic Polymer ytd-* cards and modern yt-lockup-view-model).
+   * 4-layer YouTube card metadata extractor:
+   * 1) Classic Polymer selectors (ytd-rich-grid-media, ytd-video-renderer)
+   * 2) Modern ViewModel selectors (yt-lockup-view-model, both -wiz and non-wiz classes)
+   * 3) Class-agnostic leaf text scanner for views, age, and duration
+   * 4) aria-label accessibility string fallback
    */
   function extractCardMetadata(card) {
     const tag = card.tagName.toLowerCase();
 
-    // Detect embedded ads or promos inside a rich-item wrapper
-    if (card.querySelector('ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ad-badge-view-model')) {
+    if (
+      card.querySelector(
+        'ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ad-badge-view-model, feed-ad-metadata-view-model'
+      )
+    ) {
       return { isAd: true };
     }
 
-    // Detect Mixes and Playlists
     const isPlaylist = Boolean(
       card.querySelector('ytd-radio-renderer, ytd-playlist-renderer, yt-collections-stack') ||
         card.querySelector('a[href*="/playlist?list="], a[href*="&list=RD"]')
     );
 
-    // Primary video link
     const linkEl =
       card.querySelector('a#video-title-link') ||
       card.querySelector('a#video-title') ||
-      card.querySelector('a.yt-lockup-metadata-view-model__title') ||
-      card.querySelector('a.shortsLockupViewModelHostEndpoint') ||
+      card.querySelector('a[class*="lockup-metadata"][href*="/watch"]') ||
+      card.querySelector('a[class*="lockup"][href*="/watch"]') ||
       card.querySelector('a[href*="/watch?v="]') ||
       card.querySelector('a[href*="/shorts/"]');
 
@@ -134,34 +151,27 @@
     const isShort = Boolean(
       tag.includes('shorts') ||
         rawHref.includes('/shorts/') ||
-        card.querySelector('[overlay-style="SHORTS"], ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2')
+        card.querySelector(
+          '[overlay-style="SHORTS"], ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2'
+        )
     );
 
-    // Title extraction
     const titleEl =
       card.querySelector('#video-title') ||
-      card.querySelector('.yt-lockup-metadata-view-model__title') ||
-      card.querySelector('.shortsLockupViewModelHostMetadataTitle span') ||
+      card.querySelector('h3 a') ||
+      card.querySelector('[class*="lockup-metadata"][class*="title"]') ||
+      card.querySelector('h3') ||
       linkEl;
-    const title = titleEl ? (titleEl.getAttribute('title') || titleEl.textContent || '').trim() : '';
+    const title = titleEl ? cleanText(titleEl.getAttribute('title') || titleEl.textContent) : '';
 
-    // Channel extraction
+    // Channel link & name (handles avatar-only channel links in modern yt-lockup-view-model)
     const channelLink =
       card.querySelector('ytd-channel-name a') ||
       card.querySelector('#channel-name a') ||
-      card.querySelector('.yt-content-metadata-view-model__metadata-row a[href^="/@"]') ||
-      card.querySelector('.yt-content-metadata-view-model__metadata-row a[href^="/channel/"]') ||
-      card.querySelector('.yt-content-metadata-view-model__metadata-row a[href^="/c/"]') ||
-      card.querySelector('a[href^="/@"]');
-
-    let channelName = channelLink ? (channelLink.textContent || '').trim() : '';
-    if (!channelName) {
-      const channelTextEl =
-        card.querySelector('ytd-channel-name #text') ||
-        card.querySelector('#channel-name #text') ||
-        card.querySelector('.yt-content-metadata-view-model__metadata-row .yt-core-attributed-string');
-      channelName = channelTextEl ? (channelTextEl.textContent || '').trim() : '';
-    }
+      card.querySelector('a[href^="/@"]') ||
+      card.querySelector('a[href^="/channel/"]') ||
+      card.querySelector('a[href^="/c/"]') ||
+      card.querySelector('a[href^="/user/"]');
 
     const channelHref = channelLink ? channelLink.getAttribute('href') || '' : '';
     const channelHandle = extractChannelHandle(channelHref);
@@ -171,103 +181,167 @@
         : `https://www.youtube.com${channelHref}`
       : '';
 
-    // Collect metadata text fragments (views, upload age, watching count)
-    const metaNodes = card.querySelectorAll(
-      '#metadata-line span.inline-metadata-item, ' +
-        '.yt-content-metadata-view-model__metadata-text, ' +
-        '.shortsLockupViewModelHostMetadataSubhead span, ' +
-        '#metadata-line span'
-    );
+    let channelName = '';
+    const explicitChannelText =
+      card.querySelector('ytd-channel-name #text') ||
+      card.querySelector('#channel-name #text') ||
+      card.querySelector('ytd-channel-name a') ||
+      card.querySelector('yt-content-metadata-view-model a[href^="/@"]') ||
+      card.querySelector('yt-content-metadata-view-model a[href^="/channel/"]');
+    if (explicitChannelText) {
+      channelName = cleanText(explicitChannelText.textContent);
+    }
 
+    // Collect metadata candidates from known containers first, then leaf spans
     let views = null;
     let ageHours = null;
     let ageText = '';
+    let durationSec = null;
     let isLive = Boolean(
       card.querySelector(
-        '[overlay-style="LIVE"], .badge-style-type-live-now-alternate, .yt-badge-shape--thumbnail-live, .yt-badge-shape--live'
+        '[overlay-style="LIVE"], .badge-style-type-live-now-alternate, [class*="thumbnail-live"], [class*="badge-shape--live"]'
       )
     );
     let isUpcoming = Boolean(card.querySelector('[overlay-style="UPCOMING"]'));
 
-    for (const node of metaNodes) {
-      const txt = (node.textContent || '').trim();
-      if (!txt) continue;
+    const inspectFragment = (txt) => {
+      if (!txt || txt.length > 90) return;
+      if (txt === title) return;
       const lower = txt.toLowerCase();
+
+      if (lower === 'live') {
+        isLive = true;
+        return;
+      }
+      if (lower === 'upcoming' || lower.includes('scheduled') || lower.includes('premieres')) {
+        isUpcoming = true;
+        return;
+      }
+
+      if (durationSec === null && DURATION_LINE_RE.test(txt)) {
+        durationSec = Parser.parseDurationSeconds(txt);
+        return;
+      }
 
       if (lower.includes('watching')) {
         isLive = true;
         if (views === null) views = Parser.parseViewCount(txt);
-        continue;
+        return;
       }
-      if (lower.includes('scheduled') || lower.includes('upcoming') || lower.includes('premieres')) {
-        isUpcoming = true;
-        continue;
-      }
-      if (views === null && (lower.includes('view') || lower === 'no views')) {
+
+      if (views === null && VIEW_LINE_RE.test(txt)) {
         views = Parser.parseViewCount(txt);
-        continue;
+        return;
       }
-      if (
-        ageHours === null &&
-        (lower.includes('ago') || lower.includes('just now') || lower.includes('streamed') || lower.includes('premiered'))
-      ) {
+
+      if (ageHours === null && AGE_LINE_RE.test(txt)) {
         const parsedAge = Parser.parseAgeHours(txt);
         if (parsedAge !== null) {
           ageHours = parsedAge;
           ageText = txt;
         }
+        return;
       }
-    }
 
-    // Fallback to aria-label on title link if structured spans missed views or age
-    const ariaLabel = linkEl ? linkEl.getAttribute('aria-label') || '' : '';
-    if (ariaLabel) {
-      if (views === null) {
-        const viewMatch = ariaLabel.match(/([\d,.]+(?:\s*[KMB])?\s+views?|No views)/i);
-        if (viewMatch) views = Parser.parseViewCount(viewMatch[1]);
-      }
-      if (ageHours === null) {
-        const ageMatch = ariaLabel.match(
-          /((?:Streamed\s+|Premiered\s+)?\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago)/i
-        );
-        if (ageMatch) {
-          ageHours = Parser.parseAgeHours(ageMatch[1]);
-          ageText = ageMatch[1];
+      // Some modern cards combine "142K views • 3 hours ago" inside one string
+      if (txt.includes('•') || txt.includes('·')) {
+        const parts = txt.split(/[•·]/).map(cleanText).filter(Boolean);
+        for (const p of parts) {
+          if (views === null && VIEW_LINE_RE.test(p)) {
+            views = Parser.parseViewCount(p);
+          } else if (ageHours === null && AGE_LINE_RE.test(p)) {
+            const parsedAge = Parser.parseAgeHours(p);
+            if (parsedAge !== null) {
+              ageHours = parsedAge;
+              ageText = p;
+            }
+          }
         }
       }
-    }
+    };
 
-    // Duration extraction
-    let durationSec = null;
-    const badgeNodes = card.querySelectorAll(
-      'ytd-thumbnail-overlay-time-status-renderer #text, ' +
-        'span.ytd-thumbnail-overlay-time-status-renderer, ' +
-        'yt-thumbnail-badge-view-model .yt-badge-shape__text, ' +
-        'badge-shape .badge-shape-wiz__text, ' +
-        '.yt-badge-shape__text'
+    // Layers 1 & 2: Targeted metadata & badge nodes
+    const targetedNodes = card.querySelectorAll(
+      '#metadata-line span, ' +
+        'yt-content-metadata-view-model span, ' +
+        'yt-lockup-metadata-view-model span, ' +
+        '[class*="metadata-row"] span, ' +
+        '[class*="MetadataRow"] span, ' +
+        'ytd-thumbnail-overlay-time-status-renderer, ' +
+        'yt-thumbnail-badge-view-model, ' +
+        'badge-shape'
     );
-    for (const badge of badgeNodes) {
-      const txt = (badge.textContent || '').trim();
-      if (!txt) continue;
-      if (txt.toUpperCase() === 'LIVE') {
-        isLive = true;
-        continue;
-      }
-      if (txt.toUpperCase() === 'UPCOMING') {
-        isUpcoming = true;
-        continue;
-      }
-      const parsedDur = Parser.parseDurationSeconds(txt);
-      if (parsedDur !== null) {
-        durationSec = parsedDur;
-        break;
+
+    for (const node of targetedNodes) {
+      if (node.closest('.outlier-velocity-badge, .outlier-card-actions')) continue;
+      const txt = cleanText(node.textContent);
+      inspectFragment(txt);
+      // Capture channel name from first metadata row if still blank
+      if (
+        !channelName &&
+        txt &&
+        txt !== title &&
+        txt.length < 60 &&
+        !VIEW_LINE_RE.test(txt) &&
+        !AGE_LINE_RE.test(txt) &&
+        !DURATION_LINE_RE.test(txt) &&
+        !txt.includes('•') &&
+        !txt.includes('views') &&
+        node.closest('yt-content-metadata-view-model, [class*="metadata-row"]')
+      ) {
+        channelName = txt;
       }
     }
 
-    // Watched state detection (red resume progress bar on thumbnail)
+    // Layer 3: Class-agnostic leaf element scan if anything is still missing
+    if (views === null || ageHours === null || durationSec === null) {
+      const leafNodes = card.querySelectorAll('span, yt-formatted-string, div');
+      for (const node of leafNodes) {
+        if (node.children.length > 0) continue;
+        if (node.closest('.outlier-velocity-badge, .outlier-card-actions')) continue;
+        if (titleEl && (node === titleEl || titleEl.contains(node))) continue;
+        inspectFragment(cleanText(node.textContent));
+        if (views !== null && ageHours !== null && durationSec !== null) break;
+      }
+    }
+
+    // Layer 4: aria-label accessibility string fallback across links/headings
+    if (views === null || ageHours === null || durationSec === null) {
+      const labeledEls = card.querySelectorAll('[aria-label]');
+      for (const el of labeledEls) {
+        if (el.closest('.outlier-velocity-badge, .outlier-card-actions')) continue;
+        const label = cleanText(el.getAttribute('aria-label'));
+        if (!label || label.length < 10) continue;
+
+        if (views === null) {
+          const vm = label.match(/([\d.,]+\s*[KMB]?\s+views?|No views)/i);
+          if (vm) views = Parser.parseViewCount(vm[1]);
+        }
+        if (ageHours === null) {
+          const am = label.match(
+            /((?:Streamed\s+|Premiered\s+)?\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago)/i
+          );
+          if (am) {
+            ageHours = Parser.parseAgeHours(am[1]);
+            ageText = am[1];
+          }
+        }
+        if (durationSec === null) {
+          const spoken = Parser.parseDurationSeconds(label);
+          if (spoken !== null) durationSec = spoken;
+        }
+        if (views !== null && ageHours !== null && durationSec !== null) break;
+      }
+    }
+
+    if (!channelName && channelHandle) {
+      channelName = channelHandle;
+    }
+
     const progressEl = card.querySelector(
       'ytd-thumbnail-overlay-resume-playback-renderer #progress, ' +
-        '.ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment'
+        '.ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment, ' +
+        '[class*="WatchedProgressBarSegment"]'
     );
     const isWatched = Boolean(
       progressEl &&
@@ -304,17 +378,73 @@
     return (
       card.querySelector('ytd-thumbnail') ||
       card.querySelector('yt-thumbnail-view-model') ||
-      card.querySelector('a.yt-lockup-view-model__content-image') ||
-      card.querySelector('.shortsLockupViewModelHostThumbnailContainer') ||
+      card.querySelector('a[class*="content-image"]') ||
+      card.querySelector('[class*="ThumbnailContainer"]') ||
       card.querySelector('#thumbnail')
     );
   }
 
   function clearCardOverlays(card) {
-    const oldBadge = card.querySelector('.outlier-velocity-badge');
-    if (oldBadge) oldBadge.remove();
-    const oldActions = card.querySelector('.outlier-card-actions');
-    if (oldActions) oldActions.remove();
+    card.querySelectorAll('.outlier-velocity-badge, .outlier-card-actions').forEach((el) => el.remove());
+  }
+
+  function removeEmptyBanner() {
+    const existing = document.getElementById('outlier-empty-banner');
+    if (existing) existing.remove();
+  }
+
+  function renderEmptyBanner(total, topReasons) {
+    removeEmptyBanner();
+    const host =
+      document.querySelector('ytd-rich-grid-renderer #contents') ||
+      document.querySelector('ytd-section-list-renderer #contents') ||
+      document.querySelector('#primary-inner');
+    if (!host) return;
+
+    const banner = document.createElement('div');
+    banner.id = 'outlier-empty-banner';
+
+    const reasonText =
+      topReasons.length > 0
+        ? `Most filtered by: ${topReasons
+            .slice(0, 3)
+            .map(([reason, count]) => `${count} ${Parser.formatReasonLabel(reason)}`)
+            .join(' · ')}.`
+        : 'All scanned videos were outside your current filter thresholds.';
+
+    banner.innerHTML = `
+      <div class="outlier-empty-top">
+        <span class="outlier-empty-dot"></span>
+        <h3 class="outlier-empty-title">0 of ${total} videos matched your filters</h3>
+      </div>
+      <p class="outlier-empty-desc">${escapeHtml(reasonText)} Try loading more videos from your feed, switching to Dim mode, or using the balanced Discovery preset.</p>
+      <div class="outlier-empty-actions">
+        <button type="button" class="outlier-empty-btn outlier-empty-btn--primary" data-empty-action="scan-more">Scan more videos</button>
+        <button type="button" class="outlier-empty-btn" data-empty-action="dim">Switch to Dim mode</button>
+        <button type="button" class="outlier-empty-btn" data-empty-action="discovery">Use Discovery preset</button>
+        <button type="button" class="outlier-empty-btn" data-empty-action="reset">Reset view</button>
+      </div>
+    `;
+
+    banner.querySelectorAll('button[data-empty-action]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const act = btn.dataset.emptyAction;
+        if (act === 'scan-more') {
+          loadMoreAndScan();
+        } else if (act === 'dim') {
+          state.settings = await Storage.saveSettings({ displayMode: 'dim' });
+          runScan();
+        } else if (act === 'discovery') {
+          const next = Defaults.applyPresetToSettings(state.settings, 'discovery', state.customPresets);
+          state.settings = await Storage.saveSettings(next);
+          runScan();
+        } else if (act === 'reset') {
+          resetFeedView();
+        }
+      });
+    });
+
+    host.prepend(banner);
   }
 
   function renderCardOverlays(card, meta, evalResult) {
@@ -324,7 +454,6 @@
     card.classList.add('outlier-card-host');
     thumbHost.classList.add('outlier-thumb-host');
 
-    // Velocity badge
     const existingBadge = thumbHost.querySelector('.outlier-velocity-badge');
     const shouldShowBadge =
       state.settings.showVelocityBadge &&
@@ -346,7 +475,6 @@
       existingBadge.remove();
     }
 
-    // Quick Save to Vault & Mute Channel controls
     const isSaved = state.vaultIdSet.has(meta.videoId);
     let actions = thumbHost.querySelector('.outlier-card-actions');
     if (!actions) {
@@ -380,7 +508,6 @@
       thumbHost.appendChild(actions);
     }
 
-    // Store latest metadata on card for button click handlers
     card._outlierMeta = meta;
     card._outlierEval = evalResult;
 
@@ -388,7 +515,9 @@
     const saveBtn = actions.querySelector('.outlier-action-btn--save');
     if (saveBtn) {
       saveBtn.dataset.saved = isSaved ? 'true' : 'false';
-      saveBtn.title = isSaved ? 'Saved in Outlier Vault (click to remove)' : 'Save channel & video to Outlier Vault';
+      saveBtn.title = isSaved
+        ? 'Saved in Outlier Vault (click to remove)'
+        : 'Save channel & video to Outlier Vault';
       saveBtn.innerHTML = isSaved
         ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 3h14a1 1 0 0 1 1 1v17l-8-4-8 4V4a1 1 0 0 1 1-1z"/></svg><span>Saved</span>'
         : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg><span>Save</span>';
@@ -420,7 +549,7 @@
       syncDerivedSets();
       showToast(`Saved ${meta.channelName || 'channel'} to Vault`);
     }
-    scheduleScan(20);
+    if (state.hasScanned) runScan();
   }
 
   async function handleMuteChannel(meta) {
@@ -442,32 +571,61 @@
       onClick: async () => {
         state.mutedChannels = await Storage.unmuteChannel(key);
         syncDerivedSets();
-        scheduleScan(20);
+        if (state.hasScanned) runScan();
       },
     });
-    scheduleScan(20);
+    if (state.hasScanned) runScan();
+  }
+
+  /**
+   * Restore the YouTube feed completely to its untouched native state.
+   */
+  function resetFeedView() {
+    state.hasScanned = false;
+    removeEmptyBanner();
+
+    document.querySelectorAll('.outlier-hidden, .outlier-dimmed').forEach((el) => {
+      el.classList.remove('outlier-hidden', 'outlier-dimmed');
+    });
+    document.querySelectorAll('.outlier-velocity-badge, .outlier-card-actions').forEach((el) => {
+      el.remove();
+    });
+
+    state.stats = {
+      matched: 0,
+      hidden: 0,
+      total: 0,
+      unparsed: 0,
+      enabled: state.settings.enabled,
+      hasScanned: false,
+      pageType: getPageType(),
+      topReasons: [],
+    };
+
+    renderHud();
+    reportStatsToBackground();
   }
 
   function applyShelfVisibility(pageType) {
-    const canFilter = state.settings.enabled && isFilterablePage(pageType);
+    const canFilter = state.hasScanned && state.settings.enabled && isFilterablePage(pageType);
 
-    // Ads & promotional banners
-    const adNodes = document.querySelectorAll(AD_AND_PROMO_SELECTORS);
-    for (const node of adNodes) {
-      const shouldHide = canFilter && state.settings.hideAdsAndMixes;
-      node.classList.toggle('outlier-hidden', shouldHide);
-    }
+    document.querySelectorAll(AD_AND_PROMO_SELECTORS).forEach((node) => {
+      node.classList.toggle('outlier-hidden', canFilter && state.settings.hideAdsAndMixes);
+    });
 
-    // Shorts shelves (hide whole shelf when hideShorts is active)
-    const shelfNodes = document.querySelectorAll(SHORTS_SHELF_SELECTORS);
-    for (const shelf of shelfNodes) {
+    document.querySelectorAll(SHORTS_SHELF_SELECTORS).forEach((shelf) => {
       const shouldHide = canFilter && state.settings.hideShorts && !state.settings.onlyShorts;
       shelf.classList.toggle('outlier-hidden', shouldHide);
-    }
+    });
   }
 
-  function scanFeed() {
+  /**
+   * Explicit manual scan of all currently loaded video cards on the page.
+   * Never runs automatically on page load or scrolls the page on its own.
+   */
+  function runScan() {
     const pageType = getPageType();
+    state.hasScanned = true;
     const canFilter = state.settings.enabled && isFilterablePage(pageType);
 
     applyShelfVisibility(pageType);
@@ -476,9 +634,10 @@
     let matched = 0;
     let hidden = 0;
     let total = 0;
+    let unparsed = 0;
+    const reasonCounts = new Map();
 
     for (const card of cards) {
-      // Skip nested shorts lockups inside a ytd-rich-item-renderer to prevent double-counting
       if (
         card.tagName.toLowerCase().includes('shorts') &&
         card.closest('ytd-rich-item-renderer')
@@ -486,7 +645,6 @@
         continue;
       }
 
-      // Skip cards inside already-hidden shelves
       if (card.closest('.outlier-hidden') && !card.classList.contains('outlier-hidden')) {
         continue;
       }
@@ -499,12 +657,15 @@
         continue;
       }
 
-      // Skip skeleton placeholders that haven't populated yet
       if (!meta.videoId && !meta.title) {
         continue;
       }
 
       total += 1;
+      if (meta.views === null && meta.ageHours === null) {
+        unparsed += 1;
+      }
+
       const evalResult = Parser.evaluateVideo(meta, state.settings, state.mutedKeySet);
 
       if (!canFilter || evalResult.matches) {
@@ -513,6 +674,9 @@
         renderCardOverlays(card, meta, evalResult);
       } else {
         hidden += 1;
+        if (evalResult.reason) {
+          reasonCounts.set(evalResult.reason, (reasonCounts.get(evalResult.reason) || 0) + 1);
+        }
         if (state.settings.displayMode === 'dim') {
           card.classList.remove('outlier-hidden');
           card.classList.add('outlier-dimmed');
@@ -525,62 +689,62 @@
       }
     }
 
+    const topReasons = Array.from(reasonCounts.entries()).sort((a, b) => b[1] - a[1]);
+
+    if (canFilter && state.settings.displayMode === 'hide' && total > 0 && matched === 0) {
+      renderEmptyBanner(total, topReasons);
+    } else {
+      removeEmptyBanner();
+    }
+
     state.stats = {
       matched,
       hidden,
       total,
+      unparsed,
       enabled: state.settings.enabled,
+      hasScanned: true,
       pageType,
+      topReasons,
     };
 
     renderHud();
     reportStatsToBackground();
-    maybeAutoScanFeed(pageType, matched, total);
+    return state.stats;
   }
 
   /**
-   * When filtering hides most of the feed, YouTube's infinite scroll spinner may sit
-   * below the fold or fail to fire. Gently bring the continuation spinner into view
-   * up to a bounded number of batches per page navigation.
+   * Manually loads one more batch of YouTube cards and rescans once settled.
+   * Only ever called when the user explicitly clicks "Scan more".
    */
-  function maybeAutoScanFeed(pageType, matched, total) {
-    if (
-      !state.settings.enabled ||
-      !state.settings.autoScanFeed ||
-      state.settings.displayMode !== 'hide' ||
-      (pageType !== 'feed' && pageType !== 'search')
-    ) {
-      return;
-    }
+  function loadMoreAndScan() {
+    if (state.isLoadingBatch) return;
+    state.isLoadingBatch = true;
+    renderHud();
 
-    const now = Date.now();
-    if (total === 0 || matched >= 6 || state.autoScanAttempts >= 4 || now - state.lastAutoScanAt < 1800) {
-      return;
-    }
-
+    const prevCount = document.querySelectorAll(CARD_SELECTORS).length;
     const continuation = document.querySelector('ytd-continuation-item-renderer');
-    if (!continuation) return;
+    const prevY = window.scrollY;
 
-    state.autoScanAttempts += 1;
-    state.lastAutoScanAt = now;
-    triggerLoadMore();
-  }
-
-  function triggerLoadMore() {
-    const continuation = document.querySelector('ytd-continuation-item-renderer');
     if (continuation) {
-      const prevY = window.scrollY;
       continuation.scrollIntoView({ behavior: 'instant', block: 'center' });
       setTimeout(() => {
-        if (Math.abs(window.scrollY - prevY) > 120) {
-          window.scrollTo({ top: prevY, behavior: 'instant' });
-        }
-        scheduleScan(450);
+        window.scrollTo({ top: prevY, behavior: 'instant' });
       }, 220);
     } else {
-      window.scrollBy({ top: 900, behavior: 'smooth' });
-      scheduleScan(550);
+      window.scrollBy({ top: 1000, behavior: 'smooth' });
     }
+
+    setTimeout(() => {
+      state.isLoadingBatch = false;
+      const stats = runScan();
+      const added = Math.max(0, document.querySelectorAll(CARD_SELECTORS).length - prevCount);
+      showToast(
+        added > 0
+          ? `Scanned +${added} new videos · ${stats.matched} matched`
+          : `Rescanned feed · ${stats.matched} matched`
+      );
+    }, 950);
   }
 
   function reportStatsToBackground() {
@@ -593,22 +757,6 @@
     } catch (_) {
       // Ignore transient extension context invalidation during reloads
     }
-  }
-
-  function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
-  function getActivePresetLabel() {
-    const id = state.settings.activePreset;
-    if (Defaults.BUILTIN_PRESETS[id]) return Defaults.BUILTIN_PRESETS[id].name;
-    const custom = state.customPresets.find((p) => p.id === id);
-    if (custom) return custom.name;
-    return 'Custom';
   }
 
   function ensureHud() {
@@ -650,10 +798,25 @@
     }, 3600);
   }
 
+  function buildPresetOptionsHtml() {
+    const builtins = Object.values(Defaults.BUILTIN_PRESETS);
+    const all = [...builtins, ...state.customPresets];
+    const active = state.settings.activePreset;
+    const options = all.map(
+      (p) =>
+        `<option value="${escapeHtml(p.id)}"${p.id === active ? ' selected' : ''}>${escapeHtml(
+          p.name
+        )}</option>`
+    );
+    if (!all.some((p) => p.id === active)) {
+      options.push('<option value="custom" selected>Custom</option>');
+    }
+    return options.join('');
+  }
+
   function renderHud() {
-    const pageType = state.stats.pageType;
-    const shouldShow =
-      state.settings.showFloatingHud && pageType !== 'shorts-player';
+    const pageType = getPageType();
+    const shouldShow = state.settings.showFloatingHud && pageType !== 'shorts-player';
 
     if (!shouldShow) {
       if (hudRoot) hudRoot.classList.add('outlier-hud--hidden');
@@ -662,7 +825,7 @@
 
     const root = ensureHud();
     root.classList.remove('outlier-hud--hidden');
-    root.dataset.enabled = state.settings.enabled ? 'true' : 'false';
+    root.dataset.scanned = state.hasScanned && state.settings.enabled ? 'true' : 'false';
 
     const bar = root.querySelector('.outlier-hud-bar');
     if (!bar) return;
@@ -671,9 +834,23 @@
       bar.innerHTML = `
         <span class="outlier-hud-brand">
           <span class="outlier-hud-signal"></span>
-          <span>${state.stats.matched}</span>
+          <span>${state.hasScanned ? `${state.stats.matched} viral` : 'Outlier'}</span>
         </span>
         <button type="button" class="outlier-hud-btn outlier-hud-btn--icon" data-action="expand" title="Expand Outlier bar">Expand</button>
+      `;
+    } else if (!state.hasScanned) {
+      bar.innerHTML = `
+        <span class="outlier-hud-brand">
+          <span class="outlier-hud-signal"></span>
+          <span>Outlier</span>
+        </span>
+        <select class="outlier-hud-select" data-action="preset" title="Choose discovery preset">
+          ${buildPresetOptionsHtml()}
+        </select>
+        <button type="button" class="outlier-hud-btn outlier-hud-btn--primary" data-action="scan">
+          Scan feed
+        </button>
+        <button type="button" class="outlier-hud-btn outlier-hud-btn--icon" data-action="minimize" title="Minimize">–</button>
       `;
     } else if (pageType === 'channel') {
       bar.innerHTML = `
@@ -682,39 +859,72 @@
           <span>Outlier</span>
         </span>
         <span class="outlier-hud-divider"></span>
-        <span class="outlier-hud-stats">Channel view · <strong>badges on</strong></span>
+        <span class="outlier-hud-stats">Channel view · <strong>${state.stats.total}</strong> scored</span>
+        <button type="button" class="outlier-hud-btn" data-action="scan">Rescan</button>
+        <button type="button" class="outlier-hud-btn" data-action="reset">Clear</button>
         <button type="button" class="outlier-hud-btn outlier-hud-btn--icon" data-action="minimize" title="Minimize">–</button>
       `;
     } else {
-      const presetLabel = escapeHtml(getActivePresetLabel());
+      const dimLabel = state.settings.displayMode === 'dim' ? 'Dimmed' : 'Hidden';
       bar.innerHTML = `
         <span class="outlier-hud-brand">
           <span class="outlier-hud-signal"></span>
           <span>Outlier</span>
         </span>
-        <span class="outlier-hud-preset" title="Active preset">${presetLabel}</span>
+        <select class="outlier-hud-select" data-action="preset" title="Switch discovery preset">
+          ${buildPresetOptionsHtml()}
+        </select>
         <span class="outlier-hud-divider"></span>
         <span class="outlier-hud-stats">
-          <span><strong>${state.stats.matched}</strong> viral</span>
-          <span>${state.stats.hidden} hidden</span>
+          <span class="outlier-hud-pill">${state.stats.matched} viral</span>
+          <span>${state.stats.hidden} ${dimLabel.toLowerCase()}</span>
         </span>
-        <button type="button" class="outlier-hud-btn" data-action="scan" title="Load more videos from YouTube">Scan more</button>
-        <button type="button" class="outlier-hud-btn ${state.settings.enabled ? '' : 'outlier-hud-btn--primary'}" data-action="toggle">
-          ${state.settings.enabled ? 'Pause' : 'Resume'}
+        <button type="button" class="outlier-hud-btn outlier-hud-btn--primary" data-action="scan-more" ${
+          state.isLoadingBatch ? 'disabled' : ''
+        }>
+          ${state.isLoadingBatch ? 'Loading…' : 'Scan more'}
         </button>
+        <button type="button" class="outlier-hud-btn" data-action="toggle-mode" title="Toggle Hide vs Dim mode">
+          ${state.settings.displayMode === 'dim' ? 'Hide' : 'Dim'}
+        </button>
+        <button type="button" class="outlier-hud-btn" data-action="reset" title="Restore full feed">Reset</button>
         <button type="button" class="outlier-hud-btn outlier-hud-btn--icon" data-action="minimize" title="Minimize">–</button>
       `;
+    }
+
+    const selectEl = bar.querySelector('select[data-action="preset"]');
+    if (selectEl) {
+      selectEl.addEventListener('change', async () => {
+        const nextId = selectEl.value;
+        if (nextId === 'custom') return;
+        const next = Defaults.applyPresetToSettings(state.settings, nextId, state.customPresets);
+        state.settings = await Storage.saveSettings(next);
+        if (state.hasScanned) {
+          runScan();
+        } else {
+          renderHud();
+        }
+      });
     }
 
     bar.querySelectorAll('button[data-action]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const act = btn.dataset.action;
-        if (act === 'toggle') {
-          state.settings = await Storage.saveSettings({ enabled: !state.settings.enabled });
-          scheduleScan(10);
-        } else if (act === 'scan') {
-          triggerLoadMore();
-          showToast('Scanning more videos from feed…');
+        if (act === 'scan') {
+          if (!state.settings.enabled) {
+            state.settings = await Storage.saveSettings({ enabled: true });
+          }
+          const stats = runScan();
+          showToast(`Scanned ${stats.total} videos · ${stats.matched} viral matches`);
+        } else if (act === 'scan-more') {
+          loadMoreAndScan();
+        } else if (act === 'toggle-mode') {
+          const nextMode = state.settings.displayMode === 'dim' ? 'hide' : 'dim';
+          state.settings = await Storage.saveSettings({ displayMode: nextMode });
+          runScan();
+        } else if (act === 'reset') {
+          resetFeedView();
+          showToast('Feed restored');
         } else if (act === 'minimize') {
           state.hudMinimized = true;
           renderHud();
@@ -724,13 +934,6 @@
         }
       });
     });
-  }
-
-  function scheduleScan(delayMs) {
-    clearTimeout(state.scanTimer);
-    state.scanTimer = setTimeout(() => {
-      scanFeed();
-    }, delayMs ?? 120);
   }
 
   function syncDerivedSets() {
@@ -747,42 +950,27 @@
     syncDerivedSets();
   }
 
-  function setupObservers() {
-    if (state.observer) state.observer.disconnect();
-    state.observer = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        if (m.addedNodes && m.addedNodes.length > 0) {
-          // Ignore mutations caused purely by our own HUD or badges
-          const target = m.target;
-          if (target && target.closest && target.closest('#outlier-hud')) continue;
-          scheduleScan(140);
-          return;
-        }
+  function setupListeners() {
+    // On YouTube SPA navigation, reset cleanly to Standby — never auto-scan
+    window.addEventListener('yt-navigate-finish', () => {
+      resetFeedView();
+    });
+
+    // React to storage updates from popup: only re-apply if user has already scanned
+    Storage.subscribe(async () => {
+      await hydrateState();
+      if (!state.settings.enabled) {
+        if (state.hasScanned) resetFeedView();
+        else renderHud();
+        return;
+      }
+      if (state.hasScanned) {
+        runScan();
+      } else {
+        renderHud();
       }
     });
 
-    const rootTarget = document.querySelector('ytd-app') || document.body;
-    if (rootTarget) {
-      state.observer.observe(rootTarget, { childList: true, subtree: true });
-    }
-
-    // YouTube SPA navigation lifecycle events
-    window.addEventListener('yt-navigate-finish', () => {
-      state.autoScanAttempts = 0;
-      scheduleScan(220);
-    });
-    window.addEventListener('yt-page-data-updated', () => {
-      scheduleScan(220);
-    });
-
-    // Listen to storage changes from the popup or another tab
-    Storage.subscribe(async () => {
-      await hydrateState();
-      state.autoScanAttempts = 0;
-      scheduleScan(30);
-    });
-
-    // Respond to live stat queries and manual scan commands from popup
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (!message || !message.type) return false;
@@ -791,8 +979,26 @@
           return false;
         }
         if (message.type === 'OUTLIER_TRIGGER_SCAN') {
-          triggerLoadMore();
+          if (!state.settings.enabled) {
+            Storage.saveSettings({ enabled: true }).then((saved) => {
+              state.settings = saved;
+              const stats = runScan();
+              sendResponse({ ok: true, stats });
+            });
+            return true;
+          }
+          const stats = runScan();
+          sendResponse({ ok: true, stats });
+          return false;
+        }
+        if (message.type === 'OUTLIER_TRIGGER_SCAN_MORE') {
+          loadMoreAndScan();
           sendResponse({ ok: true });
+          return false;
+        }
+        if (message.type === 'OUTLIER_RESET_VIEW') {
+          resetFeedView();
+          sendResponse({ ok: true, stats: state.stats });
           return false;
         }
         return false;
@@ -802,8 +1008,9 @@
 
   async function init() {
     await hydrateState();
-    setupObservers();
-    scheduleScan(180);
+    setupListeners();
+    // Render HUD in Standby mode — never auto-scan or hide anything until user clicks Scan
+    renderHud();
   }
 
   init();
