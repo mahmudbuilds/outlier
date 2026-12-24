@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <title>Outlier — Parser &amp; Filter Engine Tests</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 32px auto; padding: 0 16px; color: #111827; background: #F7F8FA; }
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 32px auto; padding: 0 16px; color: #F3F6FA; background: #0E1117; }
     h1 { font-size: 20px; margin-bottom: 12px; }
     .summary { padding: 10px 14px; border-radius: 8px; font-weight: 600; margin-bottom: 16px; }
-    .summary.pass { background: #F0FDFA; color: #0F766E; border: 1px solid #99F6E4; }
-    .summary.fail { background: #FFF1F2; color: #E11D48; border: 1px solid #FECDD3; }
+    .summary.pass { background: rgba(45, 212, 191, 0.14); color: #2DD4BF; border: 1px solid rgba(45, 212, 191, 0.3); }
+    .summary.fail { background: rgba(244, 63, 94, 0.14); color: #F43F5E; border: 1px solid rgba(244, 63, 94, 0.35); }
     ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-    li { padding: 8px 12px; border-radius: 6px; background: #FFF; border: 1px solid #E2E6EE; font-size: 13px; }
-    li.fail { border-color: #FECDD3; color: #BE123C; }
+    li { padding: 8px 12px; border-radius: 6px; background: #151A23; border: 1px solid rgba(255, 255, 255, 0.08); font-size: 13px; }
+    li.fail { border-color: rgba(244, 63, 94, 0.45); color: #FDA4AF; }
   </style>
 </head>
 <body>
@@ -48,7 +48,6 @@
       }
     }
 
-    // View count parsing
     test('parseViewCount handles K/M/B abbreviations', () => {
       assertEqual(Parser.parseViewCount('142K views'), 142000);
       assertEqual(Parser.parseViewCount('1.4M views'), 1400000);
@@ -57,14 +56,13 @@
       assertEqual(Parser.parseViewCount('1,4M views'), 1400000);
     });
 
-    test('parseViewCount handles exact comma counts and zero views', () => {
-      assertEqual(Parser.parseViewCount('8,200 views'), 8200);
+    test('parseViewCount handles exact comma counts, NBSPs, and zero views', () => {
+      assertEqual(Parser.parseViewCount('8,200\u00A0views'), 8200);
       assertEqual(Parser.parseViewCount('1,234,567 views'), 1234567);
       assertEqual(Parser.parseViewCount('No views'), 0);
       assertEqual(Parser.parseViewCount('4.5K watching'), 4500);
     });
 
-    // Age parsing
     test('parseAgeHours parses relative upload timestamps', () => {
       assertEqual(Parser.parseAgeHours('6 hours ago'), 6);
       assertEqual(Parser.parseAgeHours('2 days ago'), 48);
@@ -74,26 +72,25 @@
       assertEqual(Parser.parseAgeHours('Scheduled for tomorrow'), null);
     });
 
-    // Duration parsing
-    test('parseDurationSeconds parses mm:ss and hh:mm:ss', () => {
+    test('parseDurationSeconds parses mm:ss, hh:mm:ss, and spoken aria-labels', () => {
       assertEqual(Parser.parseDurationSeconds('0:45'), 45);
       assertEqual(Parser.parseDurationSeconds('12:34'), 754);
       assertEqual(Parser.parseDurationSeconds('1:04:20'), 3860);
+      assertEqual(Parser.parseDurationSeconds('12 minutes, 34 seconds'), 754);
+      assertEqual(Parser.parseDurationSeconds('1 hour, 4 minutes, 20 seconds'), 3860);
       assertEqual(Parser.parseDurationSeconds('LIVE'), null);
     });
 
-    // Velocity & tier classification
     test('computeVelocity applies 0.5h floor and classifies viral tiers', () => {
       assertEqual(Parser.computeVelocity(60000, 6), 10000);
       assertEqual(Parser.classifyViralTier(10000), 'exploding');
       assertEqual(Parser.classifyViralTier(3000), 'hot');
       assertEqual(Parser.classifyViralTier(600), 'rising');
       assertEqual(Parser.classifyViralTier(120), 'normal');
-      assertEqual(Parser.computeVelocity(1000, 0.1), 2000); // clamped to 0.5h
+      assertEqual(Parser.computeVelocity(1000, 0.1), 2000);
     });
 
-    // Filter evaluation
-    test('evaluateVideo accepts a true viral breakout under Breakout preset', () => {
+    test('evaluateVideo accepts viral hits under default Discovery preset', () => {
       const settings = Defaults.normalizeSettings(Defaults.DEFAULT_SETTINGS);
       const res = Parser.evaluateVideo(
         {
@@ -133,6 +130,54 @@
       );
       assertEqual(res.matches, false);
       assertEqual(res.reason, 'max-age');
+    });
+
+    test('evaluateVideo does not falsely hide cards with unparsed null metadata', () => {
+      const settings = Defaults.normalizeSettings(Defaults.DEFAULT_SETTINGS);
+      const res = Parser.evaluateVideo(
+        {
+          title: 'Unhydrated YouTube Card',
+          channelName: 'SomeCreator',
+          views: null,
+          ageHours: null,
+          durationSec: null,
+          isShort: false,
+          isLive: false,
+        },
+        settings,
+        new Set()
+      );
+      assertEqual(res.matches, true);
+    });
+
+    test('evaluateVideo handles Viral Shorts without upload age metadata', () => {
+      const settings = Defaults.applyPresetToSettings(Defaults.DEFAULT_SETTINGS, 'viral-shorts');
+      const okShort = Parser.evaluateVideo(
+        {
+          title: 'Crazy Engineering Trick',
+          channelName: 'QuickBuild',
+          views: 250000,
+          ageHours: null,
+          isShort: true,
+        },
+        settings,
+        new Set()
+      );
+      assertEqual(okShort.matches, true);
+
+      const lowShort = Parser.evaluateVideo(
+        {
+          title: 'Small Clip',
+          channelName: 'QuickBuild',
+          views: 12000,
+          ageHours: null,
+          isShort: true,
+        },
+        settings,
+        new Set()
+      );
+      assertEqual(lowShort.matches, false);
+      assertEqual(lowShort.reason, 'min-views');
     });
 
     test('evaluateVideo respects muted channels and keyword filters', () => {
